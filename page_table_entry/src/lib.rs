@@ -4,7 +4,7 @@
 
 use core::fmt;
 
-use memory_addr::PhysAddr;
+use chaludos_address::{AddressError, PhysicalAddress};
 
 mod arch;
 pub use self::arch::*;
@@ -40,19 +40,23 @@ impl fmt::Debug for MappingFlags {
 /// All architecture-specific page table entry types implement this trait.
 pub trait GenericPTE: fmt::Debug + Clone + Copy + Sync + Send + Sized {
     /// Creates a page table entry point to a terminate page or block.
-    fn new_page(paddr: PhysAddr, flags: MappingFlags, is_huge: bool) -> Self;
+    fn new_page(
+        paddr: PhysicalAddress,
+        flags: MappingFlags,
+        is_huge: bool,
+    ) -> Result<Self, AddressError>;
     /// Creates a page table entry point to a next level page table.
-    fn new_table(paddr: PhysAddr) -> Self;
+    fn new_table(paddr: PhysicalAddress) -> Result<Self, AddressError>;
 
     /// Returns the physical address mapped by this entry.
-    fn paddr(&self) -> PhysAddr;
+    fn paddr(&self) -> Result<PhysicalAddress, AddressError>;
     /// Returns the flags of this entry.
     fn flags(&self) -> MappingFlags;
 
     /// Set mapped physical address of the entry.
-    fn set_paddr(&mut self, paddr: PhysAddr);
+    fn set_paddr(&mut self, paddr: PhysicalAddress) -> Result<(), AddressError>;
     /// Set flags of the entry.
-    fn set_flags(&mut self, flags: MappingFlags, is_huge: bool);
+    fn set_flags(&mut self, flags: MappingFlags, is_huge: bool) -> Result<(), AddressError>;
 
     /// Returns the raw bits of this entry.
     fn bits(self) -> usize;

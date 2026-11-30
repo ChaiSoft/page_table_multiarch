@@ -3,7 +3,7 @@
 use core::fmt;
 
 use aarch64_cpu::registers::MAIR_EL1;
-use memory_addr::PhysAddr;
+use chaludos_address::{AddressError, PhysicalAddress};
 
 use crate::{GenericPTE, MappingFlags};
 
@@ -64,9 +64,9 @@ bitflags::bitflags! {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum MemAttr {
     /// Device-nGnRE memory
-    Device             = 0,
+    Device = 0,
     /// Normal memory
-    Normal             = 1,
+    Normal = 1,
     /// Normal non-cacheable memory
     NormalNonCacheable = 2,
 }
@@ -209,37 +209,55 @@ impl A64PTE {
 }
 
 impl GenericPTE for A64PTE {
-    fn new_page(paddr: PhysAddr, flags: MappingFlags, is_huge: bool) -> Self {
+    fn new_page(
+        paddr: PhysicalAddress,
+        flags: MappingFlags,
+        is_huge: bool,
+    ) -> Result<Self, AddressError> {
+        let paddr = u64::try_from(paddr)?;
+        if paddr & !(Self::PHYS_ADDR_MASK | 0xfff) != 0 {
+            return Err(AddressError::ExceedsPhysicalAddressWidth);
+        }
         let mut attr = DescriptorAttr::from(flags) | DescriptorAttr::AF;
         if !is_huge {
             attr |= DescriptorAttr::NON_BLOCK;
         }
-        Self(attr.bits() | (paddr.as_usize() as u64 & Self::PHYS_ADDR_MASK))
+        Ok(Self(attr.bits() | (paddr & Self::PHYS_ADDR_MASK)))
     }
 
-    fn new_table(paddr: PhysAddr) -> Self {
+    fn new_table(paddr: PhysicalAddress) -> Result<Self, AddressError> {
+        let paddr = u64::try_from(paddr)?;
+        if paddr & !(Self::PHYS_ADDR_MASK | 0xfff) != 0 {
+            return Err(AddressError::ExceedsPhysicalAddressWidth);
+        }
         let attr = DescriptorAttr::NON_BLOCK | DescriptorAttr::VALID;
-        Self(attr.bits() | (paddr.as_usize() as u64 & Self::PHYS_ADDR_MASK))
+        Ok(Self(attr.bits() | (paddr & Self::PHYS_ADDR_MASK)))
     }
 
-    fn paddr(&self) -> PhysAddr {
-        PhysAddr::from((self.0 & Self::PHYS_ADDR_MASK) as usize)
+    fn paddr(&self) -> Result<PhysicalAddress, AddressError> {
+        PhysicalAddress::try_from(self.0 & Self::PHYS_ADDR_MASK)
     }
 
     fn flags(&self) -> MappingFlags {
         DescriptorAttr::from_bits_truncate(self.0).into()
     }
 
-    fn set_paddr(&mut self, paddr: PhysAddr) {
-        self.0 = (self.0 & !Self::PHYS_ADDR_MASK) | (paddr.as_usize() as u64 & Self::PHYS_ADDR_MASK)
+    fn set_paddr(&mut self, paddr: PhysicalAddress) -> Result<(), AddressError> {
+        let paddr = u64::try_from(paddr)?;
+        if paddr & !(Self::PHYS_ADDR_MASK | 0xfff) != 0 {
+            return Err(AddressError::ExceedsPhysicalAddressWidth);
+        }
+        self.0 = (self.0 & !Self::PHYS_ADDR_MASK) | (paddr & Self::PHYS_ADDR_MASK);
+        Ok(())
     }
 
-    fn set_flags(&mut self, flags: MappingFlags, is_huge: bool) {
+    fn set_flags(&mut self, flags: MappingFlags, is_huge: bool) -> Result<(), AddressError> {
         let mut attr = DescriptorAttr::from(flags) | DescriptorAttr::AF;
         if !is_huge {
             attr |= DescriptorAttr::NON_BLOCK;
         }
         self.0 = (self.0 & Self::PHYS_ADDR_MASK) | attr.bits();
+        Ok(())
     }
 
     fn bits(self) -> usize {

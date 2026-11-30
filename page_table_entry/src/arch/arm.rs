@@ -7,7 +7,7 @@
 
 use core::fmt;
 
-use memory_addr::PhysAddr;
+use chaludos_address::{AddressError, PhysicalAddress, initialize_physical_address_bits};
 
 use crate::{GenericPTE, MappingFlags};
 
@@ -311,16 +311,27 @@ impl A32PTE {
 
     /// Creates a Section descriptor (1MB block).
     #[inline]
-    pub const fn new_section(paddr: PhysAddr, flags: MappingFlags) -> Self {
+    pub fn new_section(paddr: PhysicalAddress, flags: MappingFlags) -> Result<Self, AddressError> {
+        let paddr = u32::try_from(paddr)?;
+        if paddr & !Self::SECTION_ADDR_MASK != 0 {
+            return Err(AddressError::ExceedsPhysicalAddressWidth);
+        }
         let attr = DescriptorAttr::from_mapping_flags_section(flags);
-        Self(attr.bits() | (paddr.as_usize() as u32 & Self::SECTION_ADDR_MASK))
+        Ok(Self(attr.bits() | (paddr & Self::SECTION_ADDR_MASK)))
     }
 
     /// Creates a Small Page descriptor (4KB page).
     #[inline]
-    pub const fn new_small_page(paddr: PhysAddr, flags: MappingFlags) -> Self {
+    pub fn new_small_page(
+        paddr: PhysicalAddress,
+        flags: MappingFlags,
+    ) -> Result<Self, AddressError> {
+        let paddr = u32::try_from(paddr)?;
+        if paddr & !Self::SMALL_PAGE_ADDR_MASK != 0 {
+            return Err(AddressError::ExceedsPhysicalAddressWidth);
+        }
         let attr = DescriptorAttr::from_mapping_flags_small_page(flags);
-        Self(attr.bits() | (paddr.as_usize() as u32 & Self::SMALL_PAGE_ADDR_MASK))
+        Ok(Self(attr.bits() | (paddr & Self::SMALL_PAGE_ADDR_MASK)))
     }
 
     /// Returns the descriptor type field.
@@ -336,7 +347,11 @@ impl A32PTE {
 
 impl GenericPTE for A32PTE {
     #[inline]
-    fn new_page(paddr: PhysAddr, flags: MappingFlags, is_huge: bool) -> Self {
+    fn new_page(
+        paddr: PhysicalAddress,
+        flags: MappingFlags,
+        is_huge: bool,
+    ) -> Result<Self, AddressError> {
         if is_huge {
             // 1MB Section
             Self::new_section(paddr, flags)
@@ -347,13 +362,17 @@ impl GenericPTE for A32PTE {
     }
 
     #[inline]
-    fn new_table(paddr: PhysAddr) -> Self {
+    fn new_table(paddr: PhysicalAddress) -> Result<Self, AddressError> {
+        let paddr = u32::try_from(paddr)?;
+        if paddr & !Self::PAGE_TABLE_ADDR_MASK != 0 {
+            return Err(AddressError::ExceedsPhysicalAddressWidth);
+        }
         // Page Table descriptor (L1 -> L2)
         let attr = DescriptorAttr::PAGE_TABLE;
-        Self(attr.bits() | (paddr.as_usize() as u32 & Self::PAGE_TABLE_ADDR_MASK))
+        Ok(Self(attr.bits() | (paddr & Self::PAGE_TABLE_ADDR_MASK)))
     }
 
-    fn paddr(&self) -> PhysAddr {
+    fn paddr(&self) -> Result<PhysicalAddress, AddressError> {
         let desc_type = self.descriptor_type();
         let addr = match desc_type {
             0b01 => self.0 & Self::PAGE_TABLE_ADDR_MASK, // Page Table
@@ -367,42 +386,54 @@ impl GenericPTE for A32PTE {
             0b11 => self.0 & Self::SMALL_PAGE_ADDR_MASK, // Small Page (XN=1)
             _ => 0,
         };
-        PhysAddr::from(addr as usize)
+        PhysicalAddress::try_from(addr)
     }
 
     fn flags(&self) -> MappingFlags {
         DescriptorAttr::from_bits_truncate(self.0).into()
     }
 
-    fn set_paddr(&mut self, paddr: PhysAddr) {
+    fn set_paddr(&mut self, paddr: PhysicalAddress) -> Result<(), AddressError> {
+        let paddr = u32::try_from(paddr)?;
         let desc_type = self.descriptor_type();
         match desc_type {
             0b01 => {
+                if paddr & !Self::PAGE_TABLE_ADDR_MASK != 0 {
+                    return Err(AddressError::ExceedsPhysicalAddressWidth);
+                }
                 // Page Table
-                self.0 = (self.0 & !Self::PAGE_TABLE_ADDR_MASK)
-                    | (paddr.as_usize() as u32 & Self::PAGE_TABLE_ADDR_MASK);
+                self.0 =
+                    (self.0 & !Self::PAGE_TABLE_ADDR_MASK) | (paddr & Self::PAGE_TABLE_ADDR_MASK);
             }
             0b10 => {
                 // Section or Small Page
                 if self.is_section() {
-                    self.0 = (self.0 & !Self::SECTION_ADDR_MASK)
-                        | (paddr.as_usize() as u32 & Self::SECTION_ADDR_MASK);
+                    if paddr & !Self::SECTION_ADDR_MASK != 0 {
+                        return Err(AddressError::ExceedsPhysicalAddressWidth);
+                    }
+                    self.0 =
+                        (self.0 & !Self::SECTION_ADDR_MASK) | (paddr & Self::SECTION_ADDR_MASK);
                 } else {
+                    if paddr & !Self::SMALL_PAGE_ADDR_MASK != 0 {
+                        return Err(AddressError::ExceedsPhysicalAddressWidth);
+                    }
                     self.0 = (self.0 & !Self::SMALL_PAGE_ADDR_MASK)
-                        | (paddr.as_usize() as u32 & Self::SMALL_PAGE_ADDR_MASK);
+                        | (paddr & Self::SMALL_PAGE_ADDR_MASK);
                 }
             }
             _ => {}
         }
+        Ok(())
     }
 
-    fn set_flags(&mut self, flags: MappingFlags, is_huge: bool) {
+    fn set_flags(&mut self, flags: MappingFlags, is_huge: bool) -> Result<(), AddressError> {
         let paddr = self.paddr();
         *self = if is_huge {
-            Self::new_section(paddr, flags)
+            Self::new_section(paddr?, flags)?
         } else {
-            Self::new_small_page(paddr, flags)
+            Self::new_small_page(paddr?, flags)?
         };
+        Ok(())
     }
 
     fn bits(self) -> usize {
@@ -456,22 +487,27 @@ impl fmt::Debug for A32PTE {
 mod tests {
     use super::*;
 
+    fn paddr(value: u32) -> PhysicalAddress {
+        let _ = initialize_physical_address_bits(32);
+        PhysicalAddress::try_from(value).unwrap()
+    }
+
     #[test]
     fn test_section_descriptor() {
-        let paddr = PhysAddr::from(0x4000_0000);
+        let paddr = paddr(0x4000_0000);
         let flags = MappingFlags::READ | MappingFlags::WRITE | MappingFlags::EXECUTE;
         let pte = A32PTE::new_section(paddr, flags);
 
         assert!(pte.is_present());
         assert!(pte.is_huge());
-        assert_eq!(pte.paddr(), paddr);
+        assert_eq!(pte.paddr(), Ok(paddr));
         assert!(pte.flags().contains(MappingFlags::READ));
         assert!(pte.flags().contains(MappingFlags::WRITE));
     }
 
     #[test]
     fn test_small_page_descriptor() {
-        let paddr = PhysAddr::from(0x4000_1000);
+        let paddr = paddr(0x4000_1000);
         let flags = MappingFlags::READ | MappingFlags::WRITE;
         let pte = A32PTE::new_small_page(paddr, flags);
 
@@ -482,7 +518,7 @@ mod tests {
 
     #[test]
     fn test_page_table_descriptor() {
-        let paddr = PhysAddr::from(0x4000_0400);
+        let paddr = paddr(0x4000_0400);
         let pte = A32PTE::new_table(paddr);
 
         assert!(pte.is_present());

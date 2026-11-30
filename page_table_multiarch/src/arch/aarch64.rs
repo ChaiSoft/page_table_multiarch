@@ -2,10 +2,10 @@
 
 use core::arch::asm;
 
-use memory_addr::VirtAddr;
+use chaludos_address::{VirtualAddress, VirtualAddressValue};
 use page_table_entry::aarch64::A64PTE;
 
-use crate::{PageTable64, PageTable64Cursor, PagingMetaData};
+use crate::{PageTable64, PageTable64Cursor, PagingMetaData, PagingTlb};
 
 /// Metadata of AArch64 page tables.
 pub struct A64PagingMetaData;
@@ -15,15 +15,16 @@ impl PagingMetaData for A64PagingMetaData {
     const PA_MAX_BITS: usize = 48;
     const VA_MAX_BITS: usize = 48;
 
-    type VirtAddr = VirtAddr;
-
     fn vaddr_is_valid(vaddr: usize) -> bool {
         let top_bits = vaddr >> Self::VA_MAX_BITS;
         top_bits == 0 || top_bits == 0xffff
     }
+}
 
-    #[inline]
-    fn flush_tlb(vaddr: Option<VirtAddr>) {
+impl PagingTlb for A64PagingMetaData {
+    type VirtAddr = VirtualAddress;
+
+    fn flush_tlb(vaddr: Option<Self::VirtAddr>) {
         unsafe {
             if let Some(vaddr) = vaddr {
                 // TLB Invalidate by VA, All ASID, EL1, Inner Shareable
@@ -38,6 +39,6 @@ impl PagingMetaData for A64PagingMetaData {
 }
 
 /// AArch64 VMSAv8-64 translation table.
-pub type A64PageTable<H> = PageTable64<A64PagingMetaData, A64PTE, H>;
+pub type A64PageTable<'a, H> = PageTable64<'a, A64PagingMetaData, A64PTE, H>;
 /// AArch64 VMSAv8-64 translation table cursor.
-pub type A64PageTableCursor<'a, H> = PageTable64Cursor<'a, A64PagingMetaData, A64PTE, H>;
+pub type A64PageTableCursor<'b, 'a, H> = PageTable64Cursor<'b, 'a, A64PagingMetaData, A64PTE, H>;

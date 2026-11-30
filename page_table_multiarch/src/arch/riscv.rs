@@ -1,17 +1,17 @@
 //! RISC-V specific page table structures.
 
-use memory_addr::VirtAddr;
+use chaludos_address::{VirtualAddress, VirtualAddressValue};
 use page_table_entry::riscv::Rv64PTE;
 
-use crate::{PageTable64, PageTable64Cursor, PagingMetaData};
+use crate::{PageTable64, PageTable64Cursor, PagingMetaData, PagingTlb};
 
-/// A virtual address that can be used in RISC-V Sv39 and Sv48 page tables.
-pub trait SvVirtAddr: memory_addr::MemoryAddr + Send + Sync {
+/// A virtual address usable in RISC-V Sv39, Sv48, and Sv57 page tables.
+pub trait SvVirtAddr: VirtualAddressValue {
     /// Flush the TLB.
     fn flush_tlb(vaddr: Option<Self>);
 }
 
-impl SvVirtAddr for VirtAddr {
+impl SvVirtAddr for VirtualAddress {
     #[inline]
     fn flush_tlb(vaddr: Option<Self>) {
         if let Some(vaddr) = vaddr {
@@ -32,14 +32,20 @@ pub struct Sv48MetaData<VA: SvVirtAddr> {
     _virt_addr: core::marker::PhantomData<VA>,
 }
 
+/// Metadata of RISC-V Sv57 page tables.
+pub struct Sv57MetaData<VA: SvVirtAddr> {
+    _virt_addr: core::marker::PhantomData<VA>,
+}
+
 impl<VA: SvVirtAddr> PagingMetaData for Sv39MetaData<VA> {
     const LEVELS: usize = 3;
     const PA_MAX_BITS: usize = 56;
     const VA_MAX_BITS: usize = 39;
+}
 
+impl<VA: SvVirtAddr> PagingTlb for Sv39MetaData<VA> {
     type VirtAddr = VA;
 
-    #[inline]
     fn flush_tlb(vaddr: Option<VA>) {
         <VA as SvVirtAddr>::flush_tlb(vaddr);
     }
@@ -49,21 +55,44 @@ impl<VA: SvVirtAddr> PagingMetaData for Sv48MetaData<VA> {
     const LEVELS: usize = 4;
     const PA_MAX_BITS: usize = 56;
     const VA_MAX_BITS: usize = 48;
+}
 
+impl<VA: SvVirtAddr> PagingTlb for Sv48MetaData<VA> {
     type VirtAddr = VA;
 
-    #[inline]
+    fn flush_tlb(vaddr: Option<VA>) {
+        <VA as SvVirtAddr>::flush_tlb(vaddr);
+    }
+}
+
+impl<VA: SvVirtAddr> PagingMetaData for Sv57MetaData<VA> {
+    const LEVELS: usize = 5;
+    const PA_MAX_BITS: usize = 56;
+    const VA_MAX_BITS: usize = 57;
+}
+
+impl<VA: SvVirtAddr> PagingTlb for Sv57MetaData<VA> {
+    type VirtAddr = VA;
+
     fn flush_tlb(vaddr: Option<VA>) {
         <VA as SvVirtAddr>::flush_tlb(vaddr);
     }
 }
 
 /// Sv39: Page-Based 39-bit (3 levels) Virtual-Memory System.
-pub type Sv39PageTable<H> = PageTable64<Sv39MetaData<VirtAddr>, Rv64PTE, H>;
+pub type Sv39PageTable<'a, H> = PageTable64<'a, Sv39MetaData<VirtualAddress>, Rv64PTE, H>;
 /// Sv39 page table cursor.
-pub type Sv39PageTableCursor<'a, H> = PageTable64Cursor<'a, Sv39MetaData<VirtAddr>, Rv64PTE, H>;
+pub type Sv39PageTableCursor<'b, 'a, H> =
+    PageTable64Cursor<'b, 'a, Sv39MetaData<VirtualAddress>, Rv64PTE, H>;
 
 /// Sv48: Page-Based 48-bit (4 levels) Virtual-Memory System.
-pub type Sv48PageTable<H> = PageTable64<Sv48MetaData<VirtAddr>, Rv64PTE, H>;
+pub type Sv48PageTable<'a, H> = PageTable64<'a, Sv48MetaData<VirtualAddress>, Rv64PTE, H>;
 /// Sv48 page table cursor.
-pub type Sv48PageTableCursor<'a, H> = PageTable64Cursor<'a, Sv48MetaData<VirtAddr>, Rv64PTE, H>;
+pub type Sv48PageTableCursor<'b, 'a, H> =
+    PageTable64Cursor<'b, 'a, Sv48MetaData<VirtualAddress>, Rv64PTE, H>;
+
+/// Sv57: Page-Based 57-bit (5 levels) Virtual-Memory System.
+pub type Sv57PageTable<'a, H> = PageTable64<'a, Sv57MetaData<VirtualAddress>, Rv64PTE, H>;
+/// Sv57 page table cursor.
+pub type Sv57PageTableCursor<'b, 'a, H> =
+    PageTable64Cursor<'b, 'a, Sv57MetaData<VirtualAddress>, Rv64PTE, H>;

@@ -2,31 +2,23 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
 
-#[macro_use]
-extern crate log;
-
 mod arch;
-#[cfg(any(target_pointer_width = "32", docsrs))]
-#[cfg_attr(docsrs, doc(cfg(target_pointer_width = "32")))]
-mod bits32;
-#[cfg(any(target_pointer_width = "64", docsrs))]
-#[cfg_attr(docsrs, doc(cfg(target_pointer_width = "64")))]
-mod bits64;
+mod page_table;
 
 use core::fmt::Debug;
 
 use arrayvec::ArrayVec;
-use memory_addr::{MemoryAddr, PAGE_SIZE_4K, PhysAddr, VirtAddr};
+use chaludos_address::{
+    AddressError, PAGE_SIZE_4K, PhysicalAddress, VirtualAddress, VirtualAddressValue,
+};
 #[doc(no_inline)]
 pub use page_table_entry::{GenericPTE, MappingFlags};
 
 pub use self::arch::*;
-#[cfg(any(target_pointer_width = "32", docsrs))]
-#[cfg_attr(docsrs, doc(cfg(target_pointer_width = "32")))]
-pub use self::bits32::{PageTable32, PageTable32Cursor};
-#[cfg(any(target_pointer_width = "64", docsrs))]
-#[cfg_attr(docsrs, doc(cfg(target_pointer_width = "64")))]
-pub use self::bits64::{PageTable64, PageTable64Cursor};
+pub use self::page_table::{
+    PageTable, PageTable32, PageTable32Cursor, PageTable64, PageTable64Cursor, PageTableCursor,
+    PageTableOwner, PageTableView, PageTableViewMut,
+};
 
 /// The error type for page table operation failures.
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -39,9 +31,17 @@ pub enum PagingError {
     NotMapped,
     /// The mapping is already present.
     AlreadyMapped,
+    /// The virtual address is not canonical for this paging mode.
+    InvalidVirtualAddress,
     /// The page table entry represents a huge page, but the target physical
     /// frame is 4K in size.
     MappedToHugePage,
+    /// The page size is not supported by this page-table configuration.
+    UnsupportedPageSize,
+    /// The paging metadata specifies an unsupported number of levels.
+    UnsupportedLevelCount,
+    /// An address could not be represented or encoded by the selected backend.
+    Address(AddressError),
 }
 
 #[cfg(feature = "axerrno")]
@@ -57,9 +57,15 @@ impl From<PagingError> for axerrno::AxError {
 /// The specialized `Result` type for page table operations.
 pub type PagingResult<T = ()> = Result<T, PagingError>;
 
+impl From<AddressError> for PagingError {
+    fn from(value: AddressError) -> Self {
+        Self::Address(value)
+    }
+}
+
 /// The **architecture-dependent** metadata that must be provided for
-/// [`PageTable64`].
-pub trait PagingMetaData: Sync + Send {
+/// [`PageTableOwner`].
+pub trait PagingMetaData: PagingTlb {
     /// The number of levels of the hardware page table.
     const LEVELS: usize;
     /// The maximum number of bits of physical address.
@@ -67,61 +73,126 @@ pub trait PagingMetaData: Sync + Send {
     /// The maximum number of bits of virtual address.
     const VA_MAX_BITS: usize;
 
-    /// The maximum physical address.
-    const PA_MAX_ADDR: usize = (1 << Self::PA_MAX_BITS) - 1;
+    /// The bit shift used to select an entry at `level`, starting at level 0
+    /// for the root table.
+    fn level_shift(level: usize) -> usize {
+        if level >= Self::LEVELS {
+            usize::MAX
+        } else {
+            12 + (Self::LEVELS - 1 - level) * 9
+        }
+    }
 
-    /// The virtual address to be translated in this page table.
-    ///
-    /// This associated type allows more flexible use of page tables structs
-    /// like [`PageTable64`], for example, to implement EPTs.
-    type VirtAddr: MemoryAddr;
-    // (^)it can be converted from/to usize and it's trivially copyable
+    /// The number of valid entries in a table at `level`.
+    fn table_entries(level: usize) -> usize {
+        let _ = level;
+        512
+    }
+
+    /// The page size mapped by a leaf entry at `level`.
+    fn page_size(level: usize) -> Option<PageSize> {
+        match Self::level_shift(level) {
+            12 => Some(PageSize::Size4K),
+            20 => Some(PageSize::Size1M),
+            21 => Some(PageSize::Size2M),
+            30 => Some(PageSize::Size1G),
+            _ => None,
+        }
+    }
+
+    /// The required physical alignment of a table at `level`.
+    fn table_alignment(level: usize) -> usize {
+        let _ = level;
+        PAGE_SIZE_4K
+    }
+
+    /// Canonicalizes a virtual address produced while walking a table.
+    fn canonicalize_vaddr(vaddr: usize) -> usize {
+        let bits = Self::VA_MAX_BITS;
+        if bits == 0 || bits >= usize::BITS as usize {
+            return vaddr;
+        }
+        let mask = (1usize << bits) - 1;
+        let sign_bit = 1usize << (bits - 1);
+        let address = vaddr & mask;
+        if address & sign_bit == 0 {
+            address
+        } else {
+            address | !mask
+        }
+    }
 
     /// Whether a given physical address is valid.
     #[inline]
-    fn paddr_is_valid(paddr: usize) -> bool {
-        paddr <= Self::PA_MAX_ADDR // default
+    fn paddr_is_valid(paddr: PhysicalAddress) -> bool {
+        paddr.fits_bits(Self::PA_MAX_BITS)
     }
 
     /// Whether a given virtual address is valid.
     #[inline]
     fn vaddr_is_valid(vaddr: usize) -> bool {
+        if Self::VA_MAX_BITS == 0 {
+            return false;
+        }
+        if Self::VA_MAX_BITS >= usize::BITS as usize {
+            return true;
+        }
         // default: top bits sign extended
         let top_mask = usize::MAX << (Self::VA_MAX_BITS - 1);
         (vaddr & top_mask) == 0 || (vaddr & top_mask) == top_mask
     }
+}
 
-    /// Flushes the TLB.
-    ///
-    /// If `vaddr` is [`None`], flushes the entire TLB. Otherwise, flushes the
-    /// TLB entry at the given virtual address.
+/// Local TLB operations associated with a page-table address type.
+///
+/// Remote invalidation and shootdown coordination are owned by the kernel's
+/// address-space management layer.
+pub trait PagingTlb: Sync + Send {
+    /// The virtual address to be translated in this page table.
+    type VirtAddr: VirtualAddressValue;
+
+    /// Invalidate a single virtual address, or the full local TLB when `None`.
     fn flush_tlb(vaddr: Option<Self::VirtAddr>);
 }
 
-/// The low-level **OS-dependent** helpers that must be provided for
-/// [`PageTable64`].
-pub trait PagingHandler: Sized {
-    /// Request to allocate a 4K-sized physical frame.
-    fn alloc_frame() -> Option<PhysAddr> {
-        Self::alloc_frames(1, PAGE_SIZE_4K)
-    }
-    /// Allocate `num` contiguous physical frames, with the starting physical
-    /// address aligned to `align` bytes (must be a power of two, and must be
-    /// a multiple of 4K).
-    fn alloc_frames(num: usize, align: usize) -> Option<PhysAddr>;
-    /// Request to free a allocated physical frame.
-    fn dealloc_frame(paddr: PhysAddr) {
-        Self::dealloc_frames(paddr, 1)
-    }
-    /// Free `num` contiguous physical frames starting from the given physical
-    /// address. The `num` must be the same as that used in allocation.
-    fn dealloc_frames(paddr: PhysAddr, num: usize);
-    /// Returns a virtual address that maps to the given physical address.
+/// Allocates and accesses physical memory used to store page tables.
+///
+/// The allocator is supplied by the caller and is borrowed by the owner and
+/// views; it is not owned by either page-table type.
+///
+/// # Safety
+///
+/// Implementors must ensure that allocated frames remain physically contiguous
+/// and that `phys_to_virt` returns a valid, suitably aligned, contiguous
+/// mapping covering every allocated frame until it is deallocated. The mapping
+/// must not be used through conflicting references while the page-table
+/// implementation accesses it. Deallocation must only release frames
+/// previously returned by this allocator.
+pub unsafe trait PagingAllocator {
+    /// Allocate `num` contiguous 4K frames aligned to `align` bytes.
     ///
-    /// Used to access the physical memory directly in page table
-    /// implementation.
-    fn phys_to_virt(paddr: PhysAddr) -> VirtAddr;
+    /// The allocation must be zeroable through the returned virtual mapping.
+    fn alloc_frames(&self, num: usize, align: usize) -> Option<PhysicalAddress>;
+    /// Free `num` contiguous 4K frames starting at `paddr`.
+    fn dealloc_frames(&self, paddr: PhysicalAddress, num: usize);
+    /// Return a virtual address that maps the given physical address.
+    ///
+    /// The allocator's safety contract applies to the complete allocation
+    /// containing this address, not just to the first byte.
+    fn phys_to_virt(&self, paddr: PhysicalAddress) -> VirtualAddress;
+
+    /// Allocate one 4K frame.
+    fn alloc_frame(&self) -> Option<PhysicalAddress> {
+        self.alloc_frames(1, PAGE_SIZE_4K)
+    }
+
+    /// Free one 4K frame.
+    fn dealloc_frame(&self, paddr: PhysicalAddress) {
+        self.dealloc_frames(paddr, 1)
+    }
 }
+
+pub use PagingAllocator as PagingHandler;
 
 /// The page sizes supported by the hardware page table.
 #[repr(usize)]
@@ -145,12 +216,12 @@ impl PageSize {
 
     /// Checks whether a given address or size is aligned to the page size.
     pub const fn is_aligned(self, addr_or_size: usize) -> bool {
-        memory_addr::is_aligned(addr_or_size, self as usize)
+        addr_or_size & (self as usize - 1) == 0
     }
 
     /// Returns the offset of the address within the page size.
     pub const fn align_offset(self, addr: usize) -> usize {
-        memory_addr::align_offset(addr, self as usize)
+        addr & (self as usize - 1)
     }
 }
 

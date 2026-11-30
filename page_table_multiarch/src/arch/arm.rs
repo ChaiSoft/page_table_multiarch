@@ -2,9 +2,10 @@
 
 use core::arch::asm;
 
+use chaludos_address::{PAGE_SIZE_4K, VirtualAddress, VirtualAddressValue};
 use page_table_entry::arm::A32PTE;
 
-use crate::{PageTable32, PageTable32Cursor, PagingMetaData};
+use crate::{PageTable32, PageTable32Cursor, PagingMetaData, PagingTlb};
 
 /// Metadata of ARMv7-A page tables.
 pub struct A32PagingMetaData;
@@ -13,16 +14,46 @@ impl PagingMetaData for A32PagingMetaData {
     const LEVELS: usize = 2; // ARMv7-A uses 2-level page tables
     const PA_MAX_BITS: usize = 32;
     const VA_MAX_BITS: usize = 32;
-    type VirtAddr = memory_addr::VirtAddr;
+
+    fn level_shift(level: usize) -> usize {
+        match level {
+            0 => 20,
+            1 => 12,
+            _ => usize::MAX,
+        }
+    }
+
+    fn table_entries(level: usize) -> usize {
+        match level {
+            0 => 4096,
+            1 => 256,
+            _ => 0,
+        }
+    }
+
+    fn page_size(level: usize) -> Option<crate::PageSize> {
+        match level {
+            0 => Some(crate::PageSize::Size1M),
+            1 => Some(crate::PageSize::Size4K),
+            _ => None,
+        }
+    }
+
+    fn table_alignment(level: usize) -> usize {
+        if level == 0 { 16 * 1024 } else { PAGE_SIZE_4K }
+    }
 
     fn vaddr_is_valid(_vaddr: usize) -> bool {
         // All 32-bit addresses are valid
         //     vaddr < 0xFFFF_FFFF
         true
     }
+}
 
-    #[inline]
-    fn flush_tlb(vaddr: Option<memory_addr::VirtAddr>) {
+impl PagingTlb for A32PagingMetaData {
+    type VirtAddr = VirtualAddress;
+
+    fn flush_tlb(vaddr: Option<Self::VirtAddr>) {
         unsafe {
             if let Some(vaddr) = vaddr {
                 // Invalidate unified TLB entry by MVA
@@ -47,6 +78,6 @@ impl PagingMetaData for A32PagingMetaData {
 }
 
 /// ARMv7-A Short-descriptor translation table.
-pub type A32PageTable<H> = PageTable32<A32PagingMetaData, A32PTE, H>;
+pub type A32PageTable<'a, H> = PageTable32<'a, A32PagingMetaData, A32PTE, H>;
 /// ARMv7-A translation table cursor.
-pub type A32PageCursor<'a, H> = PageTable32Cursor<'a, A32PagingMetaData, A32PTE, H>;
+pub type A32PageCursor<'b, 'a, H> = PageTable32Cursor<'b, 'a, A32PagingMetaData, A32PTE, H>;

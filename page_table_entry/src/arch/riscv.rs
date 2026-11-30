@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use memory_addr::PhysAddr;
+use chaludos_address::{AddressError, PhysicalAddress};
 
 use crate::{GenericPTE, MappingFlags};
 
@@ -121,33 +121,54 @@ impl Rv64PTE {
 }
 
 impl GenericPTE for Rv64PTE {
-    fn new_page(paddr: PhysAddr, mflags: MappingFlags, _is_huge: bool) -> Self {
+    fn new_page(
+        paddr: PhysicalAddress,
+        mflags: MappingFlags,
+        _is_huge: bool,
+    ) -> Result<Self, AddressError> {
+        let paddr = u64::try_from(paddr)?;
+        if paddr & !((Self::PHYS_ADDR_MASK << 2) | 0xfff) != 0 {
+            return Err(AddressError::ExceedsPhysicalAddressWidth);
+        }
         let flags = PTEFlags::from(mflags);
         debug_assert!(flags.intersects(PTEFlags::R | PTEFlags::X));
-        Self(flags.bits() as u64 | ((paddr.as_usize() >> 2) as u64 & Self::PHYS_ADDR_MASK))
+        Ok(Self(
+            flags.bits() as u64 | ((paddr >> 2) & Self::PHYS_ADDR_MASK),
+        ))
     }
 
-    fn new_table(paddr: PhysAddr) -> Self {
-        Self(PTEFlags::V.bits() as u64 | ((paddr.as_usize() >> 2) as u64 & Self::PHYS_ADDR_MASK))
+    fn new_table(paddr: PhysicalAddress) -> Result<Self, AddressError> {
+        let paddr = u64::try_from(paddr)?;
+        if paddr & !((Self::PHYS_ADDR_MASK << 2) | 0xfff) != 0 {
+            return Err(AddressError::ExceedsPhysicalAddressWidth);
+        }
+        Ok(Self(
+            PTEFlags::V.bits() as u64 | ((paddr >> 2) & Self::PHYS_ADDR_MASK),
+        ))
     }
 
-    fn paddr(&self) -> PhysAddr {
-        PhysAddr::from(((self.0 & Self::PHYS_ADDR_MASK) << 2) as usize)
+    fn paddr(&self) -> Result<PhysicalAddress, AddressError> {
+        PhysicalAddress::try_from((self.0 & Self::PHYS_ADDR_MASK) << 2)
     }
 
     fn flags(&self) -> MappingFlags {
         PTEFlags::from_bits_truncate(self.0 as usize).into()
     }
 
-    fn set_paddr(&mut self, paddr: PhysAddr) {
-        self.0 = (self.0 & !Self::PHYS_ADDR_MASK)
-            | ((paddr.as_usize() as u64 >> 2) & Self::PHYS_ADDR_MASK);
+    fn set_paddr(&mut self, paddr: PhysicalAddress) -> Result<(), AddressError> {
+        let paddr = u64::try_from(paddr)?;
+        if paddr & !((Self::PHYS_ADDR_MASK << 2) | 0xfff) != 0 {
+            return Err(AddressError::ExceedsPhysicalAddressWidth);
+        }
+        self.0 = (self.0 & !Self::PHYS_ADDR_MASK) | ((paddr >> 2) & Self::PHYS_ADDR_MASK);
+        Ok(())
     }
 
-    fn set_flags(&mut self, flags: MappingFlags, _is_huge: bool) {
+    fn set_flags(&mut self, flags: MappingFlags, _is_huge: bool) -> Result<(), AddressError> {
         let flags = PTEFlags::from(flags);
         debug_assert!(flags.intersects(PTEFlags::R | PTEFlags::X));
         self.0 = (self.0 & Self::PHYS_ADDR_MASK) | flags.bits() as u64;
+        Ok(())
     }
 
     fn bits(self) -> usize {

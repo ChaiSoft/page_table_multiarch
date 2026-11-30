@@ -2,10 +2,10 @@
 
 use core::arch::asm;
 
-use memory_addr::VirtAddr;
+use chaludos_address::{VirtualAddress, VirtualAddressValue};
 use page_table_entry::loongarch64::LA64PTE;
 
-use crate::{PageTable64, PageTable64Cursor, PagingMetaData};
+use crate::{PageTable64, PageTable64Cursor, PagingMetaData, PagingTlb};
 
 /// Metadata of LoongArch64 page tables.
 #[derive(Copy, Clone, Debug)]
@@ -47,11 +47,12 @@ impl PagingMetaData for LA64MetaData {
     const LEVELS: usize = 4;
     const PA_MAX_BITS: usize = 48;
     const VA_MAX_BITS: usize = 48;
+}
 
-    type VirtAddr = VirtAddr;
+impl PagingTlb for LA64MetaData {
+    type VirtAddr = VirtualAddress;
 
-    #[inline]
-    fn flush_tlb(vaddr: Option<VirtAddr>) {
+    fn flush_tlb(vaddr: Option<Self::VirtAddr>) {
         unsafe {
             if let Some(vaddr) = vaddr {
                 // <https://loongson.github.io/LoongArch-Documentation/LoongArch-Vol1-EN.html#_dbar>
@@ -88,6 +89,6 @@ impl PagingMetaData for LA64MetaData {
 /// 4 levels:
 ///
 /// using page table dir3, dir2, dir1 and pt, ignore dir4
-pub type LA64PageTable<H> = PageTable64<LA64MetaData, LA64PTE, H>;
+pub type LA64PageTable<'a, H> = PageTable64<'a, LA64MetaData, LA64PTE, H>;
 /// loongarch64 page table cursor.
-pub type LA64PageTableCursor<'a, H> = PageTable64Cursor<'a, LA64MetaData, LA64PTE, H>;
+pub type LA64PageTableCursor<'b, 'a, H> = PageTable64Cursor<'b, 'a, LA64MetaData, LA64PTE, H>;
