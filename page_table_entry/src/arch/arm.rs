@@ -346,6 +346,8 @@ impl A32PTE {
 }
 
 impl GenericPTE for A32PTE {
+    type RawBits = u32;
+
     #[inline]
     fn new_page(
         paddr: PhysicalAddress,
@@ -436,8 +438,8 @@ impl GenericPTE for A32PTE {
         Ok(())
     }
 
-    fn bits(self) -> usize {
-        self.0 as usize
+    fn bits(self) -> Self::RawBits {
+        self.0
     }
 
     fn is_unused(&self) -> bool {

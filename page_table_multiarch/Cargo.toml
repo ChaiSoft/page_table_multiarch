@@ -16,6 +16,7 @@ rust-version.workspace = true
 default = []
 axerrno = ["dep:axerrno"]
 copy-from = []
+x86-pae = ["page_table_entry/x86-pae", "chaludos-address/x86-pae"]
 
 [dependencies]
 axerrno = { version = "0.1", optional = true }
@@ -25,7 +26,7 @@ chaludos-address.workspace = true
 page_table_entry.workspace = true
 log = "0.4"
 
-[target.'cfg(any(target_arch = "x86_64", docsrs))'.dependencies]
+[target.'cfg(any(target_arch = "x86", target_arch = "x86_64", docsrs))'.dependencies]
 x86 = "0.52"
 
 [target.'cfg(any(target_arch = "riscv32", target_arch = "riscv64", docsrs))'.dependencies]

@@ -121,6 +121,8 @@ impl Rv64PTE {
 }
 
 impl GenericPTE for Rv64PTE {
+    type RawBits = u64;
+
     fn new_page(
         paddr: PhysicalAddress,
         mflags: MappingFlags,
@@ -171,8 +173,8 @@ impl GenericPTE for Rv64PTE {
         Ok(())
     }
 
-    fn bits(self) -> usize {
-        self.0 as usize
+    fn bits(self) -> Self::RawBits {
+        self.0
     }
 
     fn is_unused(&self) -> bool {

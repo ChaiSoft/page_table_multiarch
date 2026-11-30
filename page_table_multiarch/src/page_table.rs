@@ -84,7 +84,7 @@ fn allocate_table<M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>(
     let paddr = allocator
         .alloc_frames(frames, align)
         .ok_or(PagingError::NoMemory)?;
-    if !M::paddr_is_valid(paddr) {
+    if !M::paddr_is_valid(paddr) || (level == 0 && !M::root_paddr_is_valid(paddr)) {
         allocator.dealloc_frames(paddr, frames);
         return Err(PagingError::Address(
             AddressError::ExceedsPhysicalAddressWidth,
@@ -99,17 +99,38 @@ fn allocate_table<M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>(
     Ok(paddr)
 }
 
+#[derive(Clone, Copy)]
+struct TableEntries<PTE: GenericPTE> {
+    ptr: *mut PTE,
+    len: usize,
+}
+
+impl<PTE: GenericPTE> TableEntries<PTE> {
+    fn load(&self, index: usize) -> PTE {
+        debug_assert!(index < self.len);
+        unsafe { PTE::load(self.ptr.add(index)) }
+    }
+
+    fn store(&self, index: usize, entry: PTE) {
+        debug_assert!(index < self.len);
+        unsafe { PTE::store(self.ptr.add(index), entry) }
+    }
+}
+
 /// # Safety
 ///
 /// The allocator must provide a live, aligned mapping of the table at `paddr`
 /// with at least `M::table_entries(level)` entries.
-unsafe fn table_slice<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>(
-    allocator: &'a A,
+unsafe fn table_entries<M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>(
+    allocator: &A,
     paddr: PhysicalAddress,
     level: usize,
-) -> &'a [PTE] {
-    let ptr = allocator.phys_to_virt(paddr).as_ptr() as *const PTE;
-    unsafe { core::slice::from_raw_parts(ptr, M::table_entries(level)) }
+) -> TableEntries<PTE> {
+    let ptr = allocator.phys_to_virt(paddr).as_mut_ptr() as *mut PTE;
+    TableEntries {
+        ptr,
+        len: M::table_entries(level),
+    }
 }
 
 /// # Safety
@@ -219,9 +240,10 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableOwner<
     }
 
     fn dealloc_tree(&self, paddr: PhysicalAddress, level: usize) {
-        let table = unsafe { table_slice::<M, PTE, A>(self.allocator, paddr, level) };
+        let table = unsafe { table_entries::<M, PTE, A>(self.allocator, paddr, level) };
         if level + 1 < M::LEVELS {
-            for entry in table {
+            for index in 0..table.len {
+                let entry = table.load(index);
                 if entry.is_present() && !entry.is_huge() {
                     match entry.paddr() {
                         Ok(child) => self.dealloc_tree(child, level + 1),
@@ -244,11 +266,12 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableOwner<
         level: usize,
     ) -> PagingResult<PhysicalAddress> {
         let destination_paddr = allocate_table::<M, PTE, A>(self.allocator, level)?;
-        let source = unsafe { table_slice::<M, PTE, A>(source_allocator, source_paddr, level) };
-        let destination_ptr =
-            unsafe { table_entry_mut_ptr::<PTE, A>(self.allocator, destination_paddr) };
+        let source = unsafe { table_entries::<M, PTE, A>(source_allocator, source_paddr, level) };
+        let destination =
+            unsafe { table_entries::<M, PTE, A>(self.allocator, destination_paddr, level) };
 
-        for (index, source_entry) in source.iter().copied().enumerate() {
+        for index in 0..source.len {
+            let source_entry = source.load(index);
             let mut destination_entry = source_entry;
             if level + 1 < M::LEVELS && source_entry.is_present() && !source_entry.is_huge() {
                 let source_child = match source_entry.paddr() {
@@ -278,7 +301,7 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableOwner<
                     return Err(error.into());
                 }
             }
-            unsafe { *destination_ptr.add(index) = destination_entry };
+            destination.store(index, destination_entry);
         }
         Ok(destination_paddr)
     }
@@ -301,11 +324,11 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableOwner<
         if end_idx < start_idx || end_idx > M::table_entries(0) {
             return Err(PagingError::InvalidVirtualAddress);
         }
-        let src = unsafe { table_slice::<M, PTE, A>(other.allocator, other.root_paddr, 0) };
+        let src = unsafe { table_entries::<M, PTE, A>(other.allocator, other.root_paddr, 0) };
+        let dst = unsafe { table_entries::<M, PTE, A>(self.allocator, self.root_paddr, 0) };
         for index in start_idx..end_idx {
-            let old =
-                unsafe { table_slice::<M, PTE, A>(self.allocator, self.root_paddr, 0)[index] };
-            let source_entry = src[index];
+            let old = dst.load(index);
+            let source_entry = src.load(index);
             let mut destination_entry = source_entry;
             if source_entry.is_present() && !source_entry.is_huge() {
                 let source_child = source_entry.paddr()?;
@@ -328,8 +351,7 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableOwner<
                     }
                 }
             }
-            let dst = unsafe { table_entry_mut_ptr::<PTE, A>(self.allocator, self.root_paddr) };
-            unsafe { *dst.add(index) = destination_entry };
+            dst.store(index, destination_entry);
         }
         Ok(())
     }
@@ -339,9 +361,10 @@ impl<M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> Drop
     for PageTableOwner<'_, M, PTE, A>
 {
     fn drop(&mut self) {
-        let table = unsafe { table_slice::<M, PTE, A>(self.allocator, self.root_paddr, 0) };
+        let table = unsafe { table_entries::<M, PTE, A>(self.allocator, self.root_paddr, 0) };
         if M::LEVELS > 1 {
-            for entry in table {
+            for index in 0..table.len {
+                let entry = table.load(index);
                 if entry.is_present() && !entry.is_huge() {
                     match entry.paddr() {
                         Ok(child) => self.dealloc_tree(child, 1),
@@ -404,7 +427,7 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableView<'
             return;
         }
         self.walk_recursive(
-            unsafe { table_slice::<M, PTE, A>(self.allocator, self.root_paddr, 0) },
+            unsafe { table_entries::<M, PTE, A>(self.allocator, self.root_paddr, 0) },
             0,
             0.into(),
             limit,
@@ -413,14 +436,14 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableView<'
         );
     }
 
-    fn get_entry(&self, vaddr: M::VirtAddr) -> PagingResult<(&PTE, PageSize)> {
+    fn get_entry(&self, vaddr: M::VirtAddr) -> PagingResult<(PTE, PageSize)> {
         let address: usize = vaddr.into();
         if !M::vaddr_is_valid(address) {
             return Err(PagingError::InvalidVirtualAddress);
         }
-        let mut table = unsafe { table_slice::<M, PTE, A>(self.allocator, self.root_paddr, 0) };
+        let mut table = unsafe { table_entries::<M, PTE, A>(self.allocator, self.root_paddr, 0) };
         for level in 0..M::LEVELS {
-            let entry = &table[level_index::<M>(address, level)];
+            let entry = table.load(level_index::<M>(address, level));
             if level + 1 == M::LEVELS || entry.is_huge() {
                 let size = M::page_size(level).ok_or(PagingError::UnsupportedPageSize)?;
                 if entry.is_huge() && !size.is_huge() {
@@ -437,14 +460,14 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableView<'
                     AddressError::ExceedsPhysicalAddressWidth,
                 ));
             }
-            table = unsafe { table_slice::<M, PTE, A>(self.allocator, paddr, level + 1) };
+            table = unsafe { table_entries::<M, PTE, A>(self.allocator, paddr, level + 1) };
         }
         Err(PagingError::UnsupportedLevelCount)
     }
 
     fn walk_recursive<F>(
         &self,
-        table: &[PTE],
+        table: TableEntries<PTE>,
         level: usize,
         start_vaddr: M::VirtAddr,
         limit: usize,
@@ -456,18 +479,19 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableView<'
         let start: usize = start_vaddr.into();
         let shift = M::level_shift(level);
         let mut visited = 0;
-        for (index, entry) in table.iter().enumerate() {
+        for index in 0..table.len {
+            let entry = table.load(index);
             let address = M::canonicalize_vaddr(start.wrapping_add(index << shift));
             let vaddr = address.into();
             if entry.is_present() {
                 if let Some(func) = pre_func {
-                    func(level, index, vaddr, entry);
+                    func(level, index, vaddr, &entry);
                 }
                 if level + 1 < M::LEVELS && !entry.is_huge() {
                     match entry.paddr() {
                         Ok(paddr) => {
                             let child = unsafe {
-                                table_slice::<M, PTE, A>(self.allocator, paddr, level + 1)
+                                table_entries::<M, PTE, A>(self.allocator, paddr, level + 1)
                             };
                             self.walk_recursive(
                                 child,
@@ -484,7 +508,7 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableView<'
                     }
                 }
                 if let Some(func) = post_func {
-                    func(level, index, vaddr, entry);
+                    func(level, index, vaddr, &entry);
                 }
                 visited += 1;
                 if visited >= limit {
@@ -541,11 +565,18 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
                 AddressError::ExceedsPhysicalAddressWidth,
             ));
         }
-        let entry = self.get_entry_mut_or_create(vaddr, page_size)?;
+        let level = page_size_level::<M>(page_size)?;
+        let entry_ptr = self.get_entry_mut_or_create(vaddr, page_size)?;
+        let entry = unsafe { PTE::load(entry_ptr) };
         if !entry.is_unused() {
             return Err(PagingError::AlreadyMapped);
         }
-        *entry = PTE::new_page(target, flags, page_size.is_huge())?;
+        unsafe {
+            PTE::store(
+                entry_ptr,
+                PTE::new_page_at_level(target, flags, page_size.is_huge(), level)?,
+            )
+        };
         Ok(())
     }
 
@@ -556,7 +587,8 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
         paddr: PhysicalAddress,
         flags: MappingFlags,
     ) -> PagingResult<PageSize> {
-        let (entry, size) = self.get_entry_mut(vaddr)?;
+        let (entry_ptr, size) = self.get_entry_mut(vaddr)?;
+        let mut entry = unsafe { PTE::load(entry_ptr) };
         let paddr = paddr.align_down_to(PhysicalAddressSize::try_from(size as usize)?)?;
         if !M::paddr_is_valid(paddr) {
             return Err(PagingError::Address(
@@ -565,16 +597,19 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
         }
         entry.set_paddr(paddr)?;
         entry.set_flags(flags, size.is_huge())?;
+        unsafe { PTE::store(entry_ptr, entry) };
         Ok(size)
     }
 
     /// Updates the flags of the mapping at `vaddr`.
     pub fn protect(&mut self, vaddr: M::VirtAddr, flags: MappingFlags) -> PagingResult<PageSize> {
-        let (entry, size) = self.get_entry_mut(vaddr)?;
+        let (entry_ptr, size) = self.get_entry_mut(vaddr)?;
+        let mut entry = unsafe { PTE::load(entry_ptr) };
         if !entry.is_present() {
             return Err(PagingError::NotMapped);
         }
         entry.set_flags(flags, size.is_huge())?;
+        unsafe { PTE::store(entry_ptr, entry) };
         Ok(size)
     }
 
@@ -583,14 +618,17 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
         &mut self,
         vaddr: M::VirtAddr,
     ) -> PagingResult<(PhysicalAddress, MappingFlags, PageSize)> {
-        let (entry, size) = self.get_entry_mut(vaddr)?;
+        let (entry_ptr, size) = self.get_entry_mut(vaddr)?;
+        let mut entry = unsafe { PTE::load(entry_ptr) };
         if !entry.is_present() {
             entry.clear();
+            unsafe { PTE::store(entry_ptr, entry) };
             return Err(PagingError::NotMapped);
         }
         let paddr = entry.paddr()?;
         let flags = entry.flags();
         entry.clear();
+        unsafe { PTE::store(entry_ptr, entry) };
         Ok((paddr, flags, size))
     }
 
@@ -614,6 +652,8 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
             let paddr = get_paddr(current);
             let page_size = [
                 PageSize::Size1G,
+                PageSize::Size256M,
+                PageSize::Size4M,
                 PageSize::Size2M,
                 PageSize::Size1M,
                 PageSize::Size4K,
@@ -672,8 +712,10 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
                     if !page_size.is_aligned(address) || page_size as usize > remaining {
                         return Err(PagingError::NotAligned);
                     }
-                    if entry.is_present() {
-                        entry.set_flags(flags, page_size.is_huge())?;
+                    let mut entry_value = unsafe { PTE::load(entry) };
+                    if entry_value.is_present() {
+                        entry_value.set_flags(flags, page_size.is_huge())?;
+                        unsafe { PTE::store(entry, entry_value) };
                     }
                     page_size
                 }
@@ -689,7 +731,7 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
         Ok(())
     }
 
-    fn get_entry_mut(&mut self, vaddr: M::VirtAddr) -> PagingResult<(&mut PTE, PageSize)> {
+    fn get_entry_mut(&mut self, vaddr: M::VirtAddr) -> PagingResult<(*mut PTE, PageSize)> {
         let address: usize = vaddr.into();
         if !M::vaddr_is_valid(address) {
             return Err(PagingError::InvalidVirtualAddress);
@@ -697,14 +739,15 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
         let mut paddr = self.root_paddr;
         for level in 0..M::LEVELS {
             let index = level_index::<M>(address, level);
-            let entry_ptr = unsafe { table_entry_mut_ptr::<PTE, A>(self.allocator, paddr) };
-            let entry = unsafe { &mut *entry_ptr.add(index) };
+            let entry_ptr =
+                unsafe { table_entry_mut_ptr::<PTE, A>(self.allocator, paddr).add(index) };
+            let entry = unsafe { PTE::load(entry_ptr) };
             if level + 1 == M::LEVELS || entry.is_huge() {
                 let size = M::page_size(level).ok_or(PagingError::UnsupportedPageSize)?;
                 if entry.is_huge() && !size.is_huge() {
                     return Err(PagingError::MappedToHugePage);
                 }
-                return Ok((entry, size));
+                return Ok((entry_ptr, size));
             }
             if entry.is_unused() || !entry.is_present() {
                 return Err(PagingError::NotMapped);
@@ -723,7 +766,7 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
         &mut self,
         vaddr: M::VirtAddr,
         page_size: PageSize,
-    ) -> PagingResult<&mut PTE> {
+    ) -> PagingResult<*mut PTE> {
         let address: usize = vaddr.into();
         if !M::vaddr_is_valid(address) {
             return Err(PagingError::InvalidVirtualAddress);
@@ -732,14 +775,15 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
         let mut paddr = self.root_paddr;
         for level in 0..=target_level {
             let index = level_index::<M>(address, level);
-            let entry_ptr = unsafe { table_entry_mut_ptr::<PTE, A>(self.allocator, paddr) };
-            let entry = unsafe { &mut *entry_ptr.add(index) };
+            let entry_ptr =
+                unsafe { table_entry_mut_ptr::<PTE, A>(self.allocator, paddr).add(index) };
+            let entry = unsafe { PTE::load(entry_ptr) };
             if level == target_level {
-                return Ok(entry);
+                return Ok(entry_ptr);
             }
             if entry.is_unused() {
                 let next_paddr = allocate_table::<M, PTE, A>(self.allocator, level + 1)?;
-                *entry = match PTE::new_table(next_paddr) {
+                let table_entry = match PTE::new_table_at_level(next_paddr, level) {
                     Ok(table_entry) => table_entry,
                     Err(error) => {
                         self.allocator
@@ -747,6 +791,7 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
                         return Err(error.into());
                     }
                 };
+                unsafe { PTE::store(entry_ptr, table_entry) };
                 paddr = next_paddr;
             } else {
                 if entry.is_huge() {
@@ -854,6 +899,8 @@ impl<'b, 'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>
             let paddr = get_paddr(current);
             let page_size = [
                 PageSize::Size1G,
+                PageSize::Size256M,
+                PageSize::Size4M,
                 PageSize::Size2M,
                 PageSize::Size1M,
                 PageSize::Size4K,
@@ -915,7 +962,9 @@ impl<'b, 'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>
                 .view_mut()
                 .get_entry_mut(M::VirtAddr::from(address))
             {
-                Ok((entry, page_size)) => (page_size, entry.is_present()),
+                Ok((entry, page_size)) => {
+                    (page_size, unsafe { PTE::load(entry) }.is_present())
+                }
                 Err(PagingError::NotMapped) => (PageSize::Size4K, false),
                 Err(error) => return Err(error),
             };
@@ -925,8 +974,10 @@ impl<'b, 'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>
             if mapped {
                 {
                     let mut view = self.inner.view_mut();
-                    let (entry, _) = view.get_entry_mut(M::VirtAddr::from(address))?;
+                    let (entry_ptr, _) = view.get_entry_mut(M::VirtAddr::from(address))?;
+                    let mut entry = unsafe { PTE::load(entry_ptr) };
                     entry.set_flags(flags, page_size.is_huge())?;
+                    unsafe { PTE::store(entry_ptr, entry) };
                 }
                 self.push(M::VirtAddr::from(address));
             }

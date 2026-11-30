@@ -15,6 +15,7 @@ rust-version.workspace = true
 [features]
 arm-el2 = []
 xuantie-c9xx = []
+x86-pae = ["chaludos-address/x86-pae"]
 
 [dependencies]
 bitflags = "2.9"
@@ -22,6 +23,7 @@ chaludos-address.workspace = true
 
 [target.'cfg(any(target_arch = "aarch64", docsrs))'.dependencies]
 aarch64-cpu = "11.0"
+portable-atomic = { version = "1", default-features = false, features = ["require-cas"] }
 
 [target.'cfg(any(target_arch = "x86_64", docsrs))'.dependencies]
 x86_64 = { version = "0.15", default-features = false }

@@ -244,6 +244,76 @@ fn test_dealloc_x86() -> PagingResult<()> {
 
 #[test]
 #[cfg(target_arch = "x86_64")]
+fn test_x86_32_pte_layout_and_pae_geometry() {
+    use page_table_entry::x86_32::{X86NonPAEPTE, X86PAEPTE, X86PTE};
+    use page_table_multiarch::x86_32::{
+        X86NonPAEPagingMetaData, X86PAEPagingMetaData, X86PagingMetaData,
+    };
+
+    initialize_physical_address_bits(52).unwrap();
+    assert_eq!(core::mem::size_of::<X86NonPAEPTE>(), 4);
+    assert_eq!(core::mem::size_of::<X86PAEPTE>(), 8);
+    #[cfg(feature = "x86-pae")]
+    assert_eq!(core::mem::size_of::<X86PTE>(), 8);
+    #[cfg(not(feature = "x86-pae"))]
+    assert_eq!(core::mem::size_of::<X86PTE>(), 4);
+
+    assert_eq!(X86NonPAEPagingMetaData::LEVELS, 2);
+    assert_eq!(X86NonPAEPagingMetaData::table_entries(0), 1024);
+    assert_eq!(
+        X86NonPAEPagingMetaData::page_size(0),
+        Some(PageSize::Size4M)
+    );
+    assert_eq!(X86PAEPagingMetaData::LEVELS, 3);
+    assert_eq!(X86PAEPagingMetaData::table_entries(0), 4);
+    assert_eq!(X86PAEPagingMetaData::table_entries(1), 512);
+    assert!(!X86PAEPagingMetaData::root_paddr_is_valid(
+        PhysicalAddress::try_from(1_u64 << 32).unwrap()
+    ));
+
+    #[cfg(feature = "x86-pae")]
+    assert_eq!(X86PagingMetaData::LEVELS, 3);
+    #[cfg(not(feature = "x86-pae"))]
+    assert_eq!(X86PagingMetaData::LEVELS, 2);
+
+    let flags = MappingFlags::READ | MappingFlags::WRITE;
+    let large_4m = X86NonPAEPTE::new_page(
+        PhysicalAddress::try_from(0x400000_u32).unwrap(),
+        flags,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        large_4m.paddr().unwrap(),
+        PhysicalAddress::try_from(0x400000_u32).unwrap()
+    );
+    assert_ne!(large_4m.bits() & (1 << 7), 0);
+
+    let pae_addr = PhysicalAddress::try_from(0x1_2340_0000_u64).unwrap();
+    let large_2m = X86PAEPTE::new_page(pae_addr, flags, true).unwrap();
+    assert_eq!(large_2m.bits() & (1 << 63), 1 << 63);
+    assert_eq!(large_2m.paddr().unwrap(), pae_addr);
+    let top_level_table =
+        X86PAEPTE::new_table_at_level(PhysicalAddress::try_from(0x1000_u32).unwrap(), 0).unwrap();
+    assert_eq!(top_level_table.bits() & 0x7, 1);
+    let high_page_directory =
+        X86PAEPTE::new_table_at_level(PhysicalAddress::try_from(1_u64 << 32).unwrap(), 0).unwrap();
+    assert_eq!(
+        high_page_directory.paddr().unwrap(),
+        PhysicalAddress::try_from(1_u64 << 32).unwrap()
+    );
+    assert!(
+        X86PAEPTE::new_page(
+            PhysicalAddress::try_from(1_u64 << 36).unwrap(),
+            flags,
+            false,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
 fn test_owner_and_borrowed_views() -> PagingResult<()> {
     use page_table_multiarch::x86_64::X64PagingMetaData;
 
@@ -426,6 +496,59 @@ fn test_dealloc_aarch64() -> PagingResult<()> {
         page_table_multiarch::aarch64::A64PagingMetaData,
         page_table_entry::aarch64::A64PTE,
     >()?;
+    Ok(())
+}
+
+#[test]
+#[cfg(target_arch = "aarch64")]
+fn test_aarch64_d128_page_sizes_and_permissions() -> PagingResult<()> {
+    use page_table_entry::aarch64::A64D128PTE;
+    use page_table_multiarch::aarch64::{A64D128PageTable, A64D128PagingMetaData};
+
+    initialize_physical_address_bits(56).unwrap();
+    ALLOCATED.with_borrow_mut(|it| it.clear());
+    let allocator = TrackPagingHandler(PhantomData);
+    let mut table =
+        A64D128PageTable::<TrackPagingHandler<A64D128PagingMetaData>>::try_new(&allocator)?;
+    assert_eq!(core::mem::size_of::<A64D128PTE>(), 16);
+    assert_eq!(A64D128PagingMetaData::LEVELS, 5);
+    assert_eq!(A64D128PagingMetaData::table_entries(0), 16);
+    assert_eq!(A64D128PagingMetaData::table_entries(1), 256);
+
+    let flags = MappingFlags::READ | MappingFlags::WRITE | MappingFlags::USER;
+    let page_256m = (
+        VirtualAddress::new(0x1000_0000),
+        PhysicalAddress::try_from(0x2000_0000_u32).unwrap(),
+        PageSize::Size256M,
+    );
+    let page_1m = (
+        VirtualAddress::new(0x2000_0000),
+        PhysicalAddress::try_from(0x3000_0000_u32).unwrap(),
+        PageSize::Size1M,
+    );
+    let page_4k = (
+        VirtualAddress::new(0x3000_1000),
+        PhysicalAddress::try_from(0x4000_0000_u32).unwrap(),
+        PageSize::Size4K,
+    );
+
+    for (vaddr, paddr, size) in [page_256m, page_1m, page_4k] {
+        table.cursor().map(vaddr, paddr, size, flags)?;
+        assert_eq!(table.query(vaddr), Ok((paddr, flags, size)));
+    }
+
+    let protected = MappingFlags::READ | MappingFlags::USER;
+    assert_eq!(
+        table.cursor().protect(page_256m.0, protected)?,
+        PageSize::Size256M
+    );
+    assert_eq!(
+        table.query(page_256m.0),
+        Ok((page_256m.1, protected, PageSize::Size256M))
+    );
+
+    drop(table);
+    assert_eq!(ALLOCATED.with_borrow(|it| it.len()), 0);
     Ok(())
 }
 

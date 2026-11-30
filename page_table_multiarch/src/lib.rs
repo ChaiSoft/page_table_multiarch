@@ -95,6 +95,8 @@ pub trait PagingMetaData: PagingTlb {
             12 => Some(PageSize::Size4K),
             20 => Some(PageSize::Size1M),
             21 => Some(PageSize::Size2M),
+            22 => Some(PageSize::Size4M),
+            28 => Some(PageSize::Size256M),
             30 => Some(PageSize::Size1G),
             _ => None,
         }
@@ -126,6 +128,11 @@ pub trait PagingMetaData: PagingTlb {
     #[inline]
     fn paddr_is_valid(paddr: PhysicalAddress) -> bool {
         paddr.fits_bits(Self::PA_MAX_BITS)
+    }
+
+    /// Whether a physical address is valid for this paging mode's root table.
+    fn root_paddr_is_valid(paddr: PhysicalAddress) -> bool {
+        Self::paddr_is_valid(paddr)
     }
 
     /// Whether a given virtual address is valid.
@@ -204,6 +211,10 @@ pub enum PageSize {
     Size1M = 0x10_0000,
     /// Size of 2 megabytes (2<sup>21</sup> bytes).
     Size2M = 0x20_0000,
+    /// Size of 4 megabytes (2<sup>22</sup> bytes).
+    Size4M = 0x40_0000,
+    /// Size of 256 megabytes (2<sup>28</sup> bytes).
+    Size256M = 0x1000_0000,
     /// Size of 1 gigabytes (2<sup>30</sup> bytes).
     Size1G = 0x4000_0000,
 }
@@ -211,7 +222,10 @@ pub enum PageSize {
 impl PageSize {
     /// Whether this page size is considered huge (larger than 4K).
     pub const fn is_huge(self) -> bool {
-        matches!(self, Self::Size1G | Self::Size2M | Self::Size1M)
+        matches!(
+            self,
+            Self::Size1G | Self::Size256M | Self::Size4M | Self::Size2M | Self::Size1M
+        )
     }
 
     /// Checks whether a given address or size is aligned to the page size.

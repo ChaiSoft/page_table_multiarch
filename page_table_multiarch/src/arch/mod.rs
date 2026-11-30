@@ -1,3 +1,7 @@
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", docsrs))]
+#[cfg_attr(docsrs, doc(cfg(any(target_arch = "x86", target_arch = "x86_64"))))]
+pub mod x86_32;
+
 #[cfg(any(target_arch = "x86_64", docsrs))]
 #[cfg_attr(docsrs, doc(cfg(target_arch = "x86_64")))]
 pub mod x86_64;
