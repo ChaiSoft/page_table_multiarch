@@ -5,7 +5,9 @@ use core::arch::asm;
 use chaludos_address::{VirtualAddress, VirtualAddressValue};
 use page_table_entry::loongarch64::LA64PTE;
 
-use crate::{PageTable64, PageTable64Cursor, PagingMetaData, PagingTlb};
+use crate::{
+    PageTable, PageTableCursor, PageTableView, PageTableViewMut, PagingMetaData, PagingTlb,
+};
 
 /// Metadata of LoongArch64 page tables.
 #[derive(Copy, Clone, Debug)]
@@ -89,6 +91,10 @@ impl PagingTlb for LA64MetaData {
 /// 4 levels:
 ///
 /// using page table dir3, dir2, dir1 and pt, ignore dir4
-pub type LA64PageTable<'a, H> = PageTable64<'a, LA64MetaData, LA64PTE, H>;
+pub type LA64PageTable<'a, H> = PageTable<'a, LA64MetaData, LA64PTE, H>;
+/// LoongArch64 non-owning page table view.
+pub type LA64PageTableView<'a, H> = PageTableView<'a, LA64MetaData, LA64PTE, H>;
+/// LoongArch64 mutable non-owning page table view.
+pub type LA64PageTableViewMut<'a, H> = PageTableViewMut<'a, LA64MetaData, LA64PTE, H>;
 /// loongarch64 page table cursor.
-pub type LA64PageTableCursor<'b, 'a, H> = PageTable64Cursor<'b, 'a, LA64MetaData, LA64PTE, H>;
+pub type LA64PageTableCursor<'b, 'a, H> = PageTableCursor<'b, 'a, LA64MetaData, LA64PTE, H>;

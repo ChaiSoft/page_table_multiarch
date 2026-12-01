@@ -3,10 +3,11 @@
 use core::arch::asm;
 
 use chaludos_address::{VirtualAddress, VirtualAddressValue};
-use page_table_entry::aarch64::A64PTE;
+use page_table_entry::aarch64::{A64D128PTE, A64PTE};
 
 use crate::{
-    PageSize, PageTable, PageTable64, PageTable64Cursor, PageTableCursor, PagingMetaData, PagingTlb,
+    PageSize, PageTable, PageTableCursor, PageTableView,
+    PageTableViewMut, PagingMetaData, PagingTlb,
 };
 
 /// Metadata of AArch64 page tables.
@@ -93,13 +94,22 @@ impl PagingTlb for A64D128PagingMetaData {
 }
 
 /// AArch64 VMSAv8-64 translation table.
-pub type A64PageTable<'a, H> = PageTable64<'a, A64PagingMetaData, A64PTE, H>;
+pub type A64PageTable<'a, H> = PageTable<'a, A64PagingMetaData, A64PTE, H>;
+/// AArch64 VMSAv8-64 non-owning view
+pub type A64PageTableView<'a, H> = PageTableView<'a, A64PagingMetaData, A64PTE, H>;
+/// AArch64 VMSAv8-64 mutable non-owning view
+pub type A64PageTableViewMut<'a, H> = PageTableViewMut<'a, A64PagingMetaData, A64PTE, H>;
 /// AArch64 VMSAv8-64 translation table cursor.
-pub type A64PageTableCursor<'b, 'a, H> = PageTable64Cursor<'b, 'a, A64PagingMetaData, A64PTE, H>;
+pub type A64PageTableCursor<'b, 'a, H> = PageTableCursor<'b, 'a, A64PagingMetaData, A64PTE, H>;
 
 /// AArch64 VMSAv9-128 translation table using a 4 KiB granule.
 pub type A64D128PageTable<'a, H> =
-    PageTable<'a, A64D128PagingMetaData, page_table_entry::aarch64::A64D128PTE, H>;
+    PageTable<'a, A64D128PagingMetaData, A64D128PTE, H>;
+/// AArch64 VMSAv9-128 non-owning view using a 4 KiB granule.
+pub type A64D128PageTableView<'a, H> = PageTableView<'a, A64D128PagingMetaData, A64D128PTE, H>;
+/// AArch64 VMSAv9-128 mutable non-owning view using a 4 KiB granule.
+pub type A64D128PageTableViewMut<'a, H> = PageTableViewMut<'a, A64D128PagingMetaData, A64D128PTE, H>;
+
 /// Cursor for [`A64D128PageTable`].
 pub type A64D128PageTableCursor<'b, 'a, H> =
-    PageTableCursor<'b, 'a, A64D128PagingMetaData, page_table_entry::aarch64::A64D128PTE, H>;
+    PageTableCursor<'b, 'a, A64D128PagingMetaData, A64D128PTE, H>;

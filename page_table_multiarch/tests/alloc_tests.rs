@@ -10,7 +10,7 @@ use chaludos_address::{
 };
 use page_table_entry::{GenericPTE, MappingFlags};
 use page_table_multiarch::{
-    PageSize, PageTable, PageTable64, PagingHandler, PagingMetaData, PagingResult, PagingTlb,
+    PageSize, PageTable, PagingHandler, PagingMetaData, PagingResult, PagingTlb,
 };
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
@@ -129,7 +129,7 @@ fn run_test_for<M: PagingMetaData<VirtAddr = VirtualAddress>, PTE: GenericPTE>()
     let paddr_mask = ((1u64 << M::PA_MAX_BITS) - 1) & !0xfff;
 
     let allocator = TrackPagingHandler(PhantomData);
-    let mut table = PageTable64::<M, PTE, TrackPagingHandler<M>>::try_new(&allocator).unwrap();
+    let mut table = PageTable::<M, PTE, TrackPagingHandler<M>>::try_new(&allocator).unwrap();
     let mut pages = HashSet::new();
     let mut rng = SmallRng::seed_from_u64(1234);
 
@@ -315,16 +315,12 @@ fn test_x86_32_pte_layout_and_pae_geometry() {
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn test_owner_and_borrowed_views() -> PagingResult<()> {
-    use page_table_multiarch::x86_64::X64PagingMetaData;
+    use page_table_multiarch::x86_64::{X64PagingMetaData, X64PageTable};
 
     initialize_physical_address_bits(52).unwrap();
     ALLOCATED.with_borrow_mut(|it| it.clear());
     let allocator = TrackPagingHandler(PhantomData);
-    let mut table = PageTable64::<
-        X64PagingMetaData,
-        page_table_entry::x86_64::X64PTE,
-        TrackPagingHandler<X64PagingMetaData>,
-    >::try_new(&allocator)?;
+    let mut table = X64PageTable::<TrackPagingHandler<X64PagingMetaData>>::try_new(&allocator)?;
     let vaddr = VirtualAddress::new(0x4000);
     let paddr = PhysicalAddress::try_from(0x8000_u32).unwrap();
     let flags = MappingFlags::READ | MappingFlags::WRITE;
@@ -395,14 +391,13 @@ fn test_geometry_driven_two_level_walk() -> PagingResult<()> {
 #[test]
 #[cfg(all(target_arch = "x86_64", feature = "copy-from"))]
 fn test_copy_from_clones_tables_independently() -> PagingResult<()> {
-    use page_table_multiarch::x86_64::X64PagingMetaData;
+    use page_table_multiarch::x86_64::{X64PagingMetaData, X64PageTable};
 
     initialize_physical_address_bits(52).unwrap();
     ALLOCATED.with_borrow_mut(|it| it.clear());
     let allocator = TrackPagingHandler(PhantomData);
     type Meta = X64PagingMetaData<4>;
-    type Pte = page_table_entry::x86_64::X64PTE;
-    type Table<'a> = PageTable64<'a, Meta, Pte, TrackPagingHandler<Meta>>;
+    type Table<'a> = X64PageTable<'a, TrackPagingHandler<Meta>>;
     let mut source = Table::try_new(&allocator)?;
     let mut destination = Table::try_new(&allocator)?;
     let vaddr = VirtualAddress::new(0x4000);
@@ -432,7 +427,7 @@ fn test_x86_five_level_distinguishes_addresses_above_48_bits() -> PagingResult<(
 
     initialize_physical_address_bits(52).unwrap();
     let allocator = TrackPagingHandler(PhantomData);
-    let mut table = PageTable64::<
+    let mut table = PageTable::<
         X64PagingMetaData<5>,
         page_table_entry::x86_64::X64PTE,
         TrackPagingHandler<X64PagingMetaData<5>>,

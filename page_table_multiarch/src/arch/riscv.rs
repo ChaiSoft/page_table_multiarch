@@ -3,7 +3,9 @@
 use chaludos_address::{VirtualAddress, VirtualAddressValue};
 use page_table_entry::riscv::Rv64PTE;
 
-use crate::{PageTable64, PageTable64Cursor, PagingMetaData, PagingTlb};
+use crate::{
+    PageTable, PageTableCursor, PageTableView, PageTableViewMut, PagingMetaData, PagingTlb,
+};
 
 /// A virtual address usable in RISC-V Sv39, Sv48, and Sv57 page tables.
 pub trait SvVirtAddr: VirtualAddressValue {
@@ -80,19 +82,34 @@ impl<VA: SvVirtAddr> PagingTlb for Sv57MetaData<VA> {
 }
 
 /// Sv39: Page-Based 39-bit (3 levels) Virtual-Memory System.
-pub type Sv39PageTable<'a, H> = PageTable64<'a, Sv39MetaData<VirtualAddress>, Rv64PTE, H>;
+pub type Sv39PageTable<'a, H> = PageTable<'a, Sv39MetaData<VirtualAddress>, Rv64PTE, H>;
+/// Sv39 non-owning page table view.
+pub type Sv39PageTableView<'a, H> = PageTableView<'a, Sv39MetaData<VirtualAddress>, Rv64PTE, H>;
+/// Sv39 mutable non-owning page table view.
+pub type Sv39PageTableViewMut<'a, H> =
+    PageTableViewMut<'a, Sv39MetaData<VirtualAddress>, Rv64PTE, H>;
 /// Sv39 page table cursor.
 pub type Sv39PageTableCursor<'b, 'a, H> =
-    PageTable64Cursor<'b, 'a, Sv39MetaData<VirtualAddress>, Rv64PTE, H>;
+    PageTableCursor<'b, 'a, Sv39MetaData<VirtualAddress>, Rv64PTE, H>;
 
 /// Sv48: Page-Based 48-bit (4 levels) Virtual-Memory System.
-pub type Sv48PageTable<'a, H> = PageTable64<'a, Sv48MetaData<VirtualAddress>, Rv64PTE, H>;
+pub type Sv48PageTable<'a, H> = PageTable<'a, Sv48MetaData<VirtualAddress>, Rv64PTE, H>;
+/// Sv48 non-owning page table view.
+pub type Sv48PageTableView<'a, H> = PageTableView<'a, Sv48MetaData<VirtualAddress>, Rv64PTE, H>;
+/// Sv48 mutable non-owning page table view.
+pub type Sv48PageTableViewMut<'a, H> =
+    PageTableViewMut<'a, Sv48MetaData<VirtualAddress>, Rv64PTE, H>;
 /// Sv48 page table cursor.
 pub type Sv48PageTableCursor<'b, 'a, H> =
-    PageTable64Cursor<'b, 'a, Sv48MetaData<VirtualAddress>, Rv64PTE, H>;
+    PageTableCursor<'b, 'a, Sv48MetaData<VirtualAddress>, Rv64PTE, H>;
 
 /// Sv57: Page-Based 57-bit (5 levels) Virtual-Memory System.
-pub type Sv57PageTable<'a, H> = PageTable64<'a, Sv57MetaData<VirtualAddress>, Rv64PTE, H>;
+pub type Sv57PageTable<'a, H> = PageTable<'a, Sv57MetaData<VirtualAddress>, Rv64PTE, H>;
+/// Sv57 non-owning page table view.
+pub type Sv57PageTableView<'a, H> = PageTableView<'a, Sv57MetaData<VirtualAddress>, Rv64PTE, H>;
+/// Sv57 mutable non-owning page table view.
+pub type Sv57PageTableViewMut<'a, H> =
+    PageTableViewMut<'a, Sv57MetaData<VirtualAddress>, Rv64PTE, H>;
 /// Sv57 page table cursor.
 pub type Sv57PageTableCursor<'b, 'a, H> =
-    PageTable64Cursor<'b, 'a, Sv57MetaData<VirtualAddress>, Rv64PTE, H>;
+    PageTableCursor<'b, 'a, Sv57MetaData<VirtualAddress>, Rv64PTE, H>;
