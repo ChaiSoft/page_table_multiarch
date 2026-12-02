@@ -1,10 +1,10 @@
 use core::{marker::PhantomData, ops::Deref};
 
 use arrayvec::ArrayVec;
-use chaludos_address::{AddressError, PAGE_SIZE_4K, PhysicalAddress, PhysicalAddressSize};
+use chaludos_address::{AddressError, PageSize, PhysicalAddress, PhysicalAddressSize};
 
 use crate::{
-    GenericPTE, MappingFlags, PageSize, PagingAllocator, PagingError, PagingMetaData, PagingResult,
+    GenericPTE, MappingFlags, PagingAllocator, PagingError, PagingMetaData, PagingResult,
     TlbFlusher,
 };
 
@@ -59,7 +59,7 @@ pub type PageTable64<'a, M, PTE, A> = PageTableOwner<'a, M, PTE, A>;
 pub type PageTable64Cursor<'b, 'a, M, PTE, A> = PageTableCursor<'b, 'a, M, PTE, A>;
 
 fn table_frames<M: PagingMetaData, PTE: GenericPTE>(level: usize) -> usize {
-    (M::table_entries(level) * core::mem::size_of::<PTE>()).div_ceil(PAGE_SIZE_4K)
+    (M::table_entries(level) * core::mem::size_of::<PTE>()).div_ceil(PageSize::BASE.value())
 }
 
 fn allocate_table<M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>(
@@ -74,12 +74,12 @@ fn allocate_table<M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>(
     if entries == 0
         || !entries.is_power_of_two()
         || !align.is_power_of_two()
-        || align < PAGE_SIZE_4K
+        || align < PageSize::BASE.value()
         || bytes > isize::MAX as usize
     {
         return Err(PagingError::UnsupportedLevelCount);
     }
-    let frames = bytes.div_ceil(PAGE_SIZE_4K);
+    let frames = bytes.div_ceil(PageSize::BASE.value());
     let alignment = PhysicalAddressSize::try_from(align)?;
     let paddr = allocator
         .alloc_frames(frames, align)
@@ -95,7 +95,7 @@ fn allocate_table<M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>(
         return Err(PagingError::NotAligned);
     }
     let ptr = allocator.phys_to_virt(paddr).as_mut_ptr();
-    unsafe { core::ptr::write_bytes(ptr, 0, frames * PAGE_SIZE_4K) };
+    unsafe { core::ptr::write_bytes(ptr, 0, frames * PageSize::BASE.value()) };
     Ok(paddr)
 }
 
@@ -170,7 +170,7 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableOwner<
                 || entries == 0
                 || !entries.is_power_of_two()
                 || !alignment.is_power_of_two()
-                || alignment < PAGE_SIZE_4K
+                || alignment < PageSize::BASE.value()
                 || bytes.map_or(true, |size| size > isize::MAX as usize)
             {
                 return Err(PagingError::UnsupportedLevelCount);
@@ -558,7 +558,7 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
         page_size: PageSize,
         flags: MappingFlags,
     ) -> PagingResult {
-        let alignment = PhysicalAddressSize::try_from(page_size as usize)?;
+        let alignment = PhysicalAddressSize::try_from(page_size.value())?;
         let target = target.align_down_to(alignment)?;
         if !M::paddr_is_valid(target) {
             return Err(PagingError::Address(
@@ -589,7 +589,7 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
     ) -> PagingResult<PageSize> {
         let (entry_ptr, size) = self.get_entry_mut(vaddr)?;
         let mut entry = unsafe { PTE::load(entry_ptr) };
-        let paddr = paddr.align_down_to(PhysicalAddressSize::try_from(size as usize)?)?;
+        let paddr = paddr.align_down_to(PhysicalAddressSize::try_from(size.value())?)?;
         if !M::paddr_is_valid(paddr) {
             return Err(PagingError::Address(
                 AddressError::ExceedsPhysicalAddressWidth,
@@ -663,14 +663,14 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
                 (0..M::LEVELS).any(|level| M::page_size(level) == Some(*page))
                     && (!page.is_huge() || allow_huge)
                     && page.is_aligned(address)
-                    && PhysicalAddressSize::try_from(*page as usize)
+                    && PhysicalAddressSize::try_from(page.value())
                         .is_ok_and(|alignment| paddr.is_aligned_to(alignment))
-                    && remaining >= *page as usize
+                    && remaining >= page.value()
             })
             .ok_or(PagingError::UnsupportedPageSize)?;
             self.map(current, paddr, page_size, flags)?;
-            address = address.wrapping_add(page_size as usize);
-            remaining -= page_size as usize;
+            address = address.wrapping_add(page_size.value());
+            remaining -= page_size.value();
         }
         Ok(())
     }
@@ -684,12 +684,12 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
         }
         while remaining != 0 {
             let (_, page_size) = self.get_entry_mut(M::VirtAddr::from(address))?;
-            if !page_size.is_aligned(address) || page_size as usize > remaining {
+            if !page_size.is_aligned(address) || page_size.value() > remaining {
                 return Err(PagingError::NotAligned);
             }
             self.unmap(M::VirtAddr::from(address))?;
-            address = address.wrapping_add(page_size as usize);
-            remaining -= page_size as usize;
+            address = address.wrapping_add(page_size.value());
+            remaining -= page_size.value();
         }
         Ok(())
     }
@@ -709,7 +709,7 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
         while remaining != 0 {
             let page_size = match self.get_entry_mut(M::VirtAddr::from(address)) {
                 Ok((entry, page_size)) => {
-                    if !page_size.is_aligned(address) || page_size as usize > remaining {
+                    if !page_size.is_aligned(address) || page_size.value() > remaining {
                         return Err(PagingError::NotAligned);
                     }
                     let mut entry_value = unsafe { PTE::load(entry) };
@@ -722,11 +722,11 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
                 Err(PagingError::NotMapped) => PageSize::Size4K,
                 Err(error) => return Err(error),
             };
-            if !page_size.is_aligned(address) || page_size as usize > remaining {
+            if !page_size.is_aligned(address) || page_size.value() > remaining {
                 return Err(PagingError::NotAligned);
             }
-            address = address.wrapping_add(page_size as usize);
-            remaining -= page_size as usize;
+            address = address.wrapping_add(page_size.value());
+            remaining -= page_size.value();
         }
         Ok(())
     }
@@ -910,14 +910,14 @@ impl<'b, 'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>
                 (0..M::LEVELS).any(|level| M::page_size(level) == Some(*page))
                     && (!page.is_huge() || allow_huge)
                     && page.is_aligned(address)
-                    && PhysicalAddressSize::try_from(*page as usize)
+                    && PhysicalAddressSize::try_from(page.value())
                         .is_ok_and(|alignment| paddr.is_aligned_to(alignment))
-                    && remaining >= *page as usize
+                    && remaining >= page.value()
             })
             .ok_or(PagingError::UnsupportedPageSize)?;
             self.map(current, paddr, page_size, flags)?;
-            address = address.wrapping_add(page_size as usize);
-            remaining -= page_size as usize;
+            address = address.wrapping_add(page_size.value());
+            remaining -= page_size.value();
         }
         Ok(())
     }
@@ -934,12 +934,12 @@ impl<'b, 'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>
                 .inner
                 .view_mut()
                 .get_entry_mut(M::VirtAddr::from(address))?;
-            if !page_size.is_aligned(address) || page_size as usize > remaining {
+            if !page_size.is_aligned(address) || page_size.value() > remaining {
                 return Err(PagingError::NotAligned);
             }
             self.unmap(M::VirtAddr::from(address))?;
-            address = address.wrapping_add(page_size as usize);
-            remaining -= page_size as usize;
+            address = address.wrapping_add(page_size.value());
+            remaining -= page_size.value();
         }
         Ok(())
     }
@@ -968,7 +968,7 @@ impl<'b, 'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>
                 Err(PagingError::NotMapped) => (PageSize::Size4K, false),
                 Err(error) => return Err(error),
             };
-            if !page_size.is_aligned(address) || page_size as usize > remaining {
+            if !page_size.is_aligned(address) || page_size.value() > remaining {
                 return Err(PagingError::NotAligned);
             }
             if mapped {
@@ -981,8 +981,8 @@ impl<'b, 'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>
                 }
                 self.push(M::VirtAddr::from(address));
             }
-            address = address.wrapping_add(page_size as usize);
-            remaining -= page_size as usize;
+            address = address.wrapping_add(page_size.value());
+            remaining -= page_size.value();
         }
         Ok(())
     }

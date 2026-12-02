@@ -2,7 +2,7 @@
 
 use core::arch::asm;
 
-use chaludos_address::{PAGE_SIZE_4K, VirtualAddress, VirtualAddressValue};
+use chaludos_address::{PageSize, VirtualAddress, VirtualAddressValue};
 use page_table_entry::arm::A32PTE;
 
 use crate::{PageTable32, PageTable32Cursor, PagingMetaData, PagingTlb};
@@ -40,7 +40,7 @@ impl PagingMetaData for A32PagingMetaData {
     }
 
     fn table_alignment(level: usize) -> usize {
-        if level == 0 { 16 * 1024 } else { PAGE_SIZE_4K }
+        if level == 0 { 16 * 1024 } else { PageSize::SZ_4K.value() }
     }
 
     fn vaddr_is_valid(_vaddr: usize) -> bool {

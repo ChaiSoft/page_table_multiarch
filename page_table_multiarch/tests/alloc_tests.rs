@@ -6,7 +6,7 @@ use std::{
 };
 
 use chaludos_address::{
-    PAGE_SIZE_4K, PhysicalAddress, VirtualAddress, initialize_physical_address_bits,
+    PageSize, PhysicalAddress, VirtualAddress, initialize_physical_address_bits,
 };
 use page_table_entry::{GenericPTE, MappingFlags};
 use page_table_multiarch::{
@@ -65,7 +65,7 @@ impl PagingMetaData for TwoLevelTableGeometry {
     }
 
     fn table_alignment(level: usize) -> usize {
-        if level == 0 { 16 * 1024 } else { PAGE_SIZE_4K }
+        if level == 0 { 16 * 1024 } else { PageSize::SZ_4K.value() }
     }
 }
 

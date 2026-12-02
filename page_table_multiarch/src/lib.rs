@@ -9,7 +9,7 @@ use core::fmt::Debug;
 
 use arrayvec::ArrayVec;
 use chaludos_address::{
-    AddressError, PAGE_SIZE_4K, PhysicalAddress, VirtualAddress, VirtualAddressValue,
+    AddressError, PageSize, PhysicalAddress, VirtualAddress, VirtualAddressValue,
 };
 #[doc(no_inline)]
 pub use page_table_entry::{GenericPTE, MappingFlags};
@@ -98,6 +98,7 @@ pub trait PagingMetaData: PagingTlb {
             22 => Some(PageSize::Size4M),
             28 => Some(PageSize::Size256M),
             30 => Some(PageSize::Size1G),
+            39 => Some(PageSize::Size512G),
             _ => None,
         }
     }
@@ -105,7 +106,7 @@ pub trait PagingMetaData: PagingTlb {
     /// The required physical alignment of a table at `level`.
     fn table_alignment(level: usize) -> usize {
         let _ = level;
-        PAGE_SIZE_4K
+        PageSize::BASE.value()
     }
 
     /// Canonicalizes a virtual address produced while walking a table.
@@ -190,7 +191,7 @@ pub unsafe trait PagingAllocator {
 
     /// Allocate one 4K frame.
     fn alloc_frame(&self) -> Option<PhysicalAddress> {
-        self.alloc_frames(1, PAGE_SIZE_4K)
+        self.alloc_frames(1, PageSize::BASE.value())
     }
 
     /// Free one 4K frame.
@@ -201,50 +202,8 @@ pub unsafe trait PagingAllocator {
 
 pub use PagingAllocator as PagingHandler;
 
-/// The page sizes supported by the hardware page table.
-#[repr(usize)]
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub enum PageSize {
-    /// Size of 4 kilobytes (2<sup>12</sup> bytes).
-    Size4K = 0x1000,
-    /// Size of 1 megabytes (2<sup>20</sup> bytes).
-    Size1M = 0x10_0000,
-    /// Size of 2 megabytes (2<sup>21</sup> bytes).
-    Size2M = 0x20_0000,
-    /// Size of 4 megabytes (2<sup>22</sup> bytes).
-    Size4M = 0x40_0000,
-    /// Size of 256 megabytes (2<sup>28</sup> bytes).
-    Size256M = 0x1000_0000,
-    /// Size of 1 gigabytes (2<sup>30</sup> bytes).
-    Size1G = 0x4000_0000,
-}
 
-impl PageSize {
-    /// Whether this page size is considered huge (larger than 4K).
-    pub const fn is_huge(self) -> bool {
-        matches!(
-            self,
-            Self::Size1G | Self::Size256M | Self::Size4M | Self::Size2M | Self::Size1M
-        )
-    }
 
-    /// Checks whether a given address or size is aligned to the page size.
-    pub const fn is_aligned(self, addr_or_size: usize) -> bool {
-        addr_or_size & (self as usize - 1) == 0
-    }
-
-    /// Returns the offset of the address within the page size.
-    pub const fn align_offset(self, addr: usize) -> usize {
-        addr & (self as usize - 1)
-    }
-}
-
-impl From<PageSize> for usize {
-    #[inline]
-    fn from(size: PageSize) -> usize {
-        size as usize
-    }
-}
 
 // TODO: tune threshold; employ a more advanced data structure
 const SMALL_FLUSH_THRESHOLD: usize = 32;
