@@ -119,14 +119,18 @@ impl PagingTlb for X86PAEPagingMetaData {
     }
 }
 
-/// Metadata selected by the `x86-pae` compile-time feature.
-#[cfg(feature = "x86-pae")]
-pub type X86PagingMetaData = X86PAEPagingMetaData;
-/// Metadata selected by the `x86-pae` compile-time feature.
-#[cfg(not(feature = "x86-pae"))]
-pub type X86PagingMetaData = X86NonPAEPagingMetaData;
+cfg_select! {
+    feature = "pae" => {
+        /// Metadata selected by the `pae` compile-time feature.
+        pub type X86PagingMetaData = X86PAEPagingMetaData;
+    }
+    _ => {
+        /// Metadata selected by the `pae` compile-time feature.
+        pub type X86PagingMetaData = X86NonPAEPagingMetaData;
+    }
+}
 
-/// The selected 32-bit x86 page table; enable `x86-pae` for PAE.
+/// The selected 32-bit x86 page table; enable `pae` for PAE.
 pub type X86PageTable<'a, A> = PageTable<'a, X86PagingMetaData, X86PTE, A>;
 /// Cursor for [`X86PageTable`].
 pub type X86PageTableCursor<'b, 'a, A> = PageTableCursor<'b, 'a, X86PagingMetaData, X86PTE, A>;

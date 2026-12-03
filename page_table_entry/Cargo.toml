@@ -15,7 +15,7 @@ rust-version.workspace = true
 [features]
 arm-el2 = []
 xuantie-c9xx = []
-x86-pae = ["chaludos-address/x86-pae"]
+pae = ["chaludos-address/pae"]
 
 [dependencies]
 bitflags = "2.9"

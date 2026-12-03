@@ -16,7 +16,7 @@ rust-version.workspace = true
 default = []
 axerrno = ["dep:axerrno"]
 copy-from = []
-x86-pae = ["page_table_entry/x86-pae", "chaludos-address/x86-pae"]
+pae = ["page_table_entry/pae", "chaludos-address/pae"]
 
 [dependencies]
 axerrno = { version = "0.1", optional = true }

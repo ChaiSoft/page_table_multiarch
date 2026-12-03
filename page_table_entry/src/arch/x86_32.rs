@@ -325,7 +325,11 @@ impl fmt::Debug for X86PAEPTE {
     }
 }
 
-#[cfg(feature = "x86-pae")]
-pub type X86PTE = X86PAEPTE;
-#[cfg(not(feature = "x86-pae"))]
-pub type X86PTE = X86NonPAEPTE;
+cfg_select! {
+    feature = "pae" => {
+        pub type X86PTE = X86PAEPTE;
+    }
+    _ => {
+        pub type X86PTE = X86NonPAEPTE;
+    }
+}

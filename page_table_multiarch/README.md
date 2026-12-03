@@ -24,7 +24,7 @@ operating system's responsibility.
 
 Currently supported architectures and page table structures:
 
-- 32-bit x86: [`x86_32::X86PageTable`][14] (enable the `x86-pae` feature for PAE)
+- 32-bit x86: [`x86_32::X86PageTable`][14] (enable the `pae` feature for PAE)
 - x86: [`x86_64::X64PageTable`][6]
 - x86 five-level: [`x86_64::X64PageTable5`][12]
 - ARM (64-bit): [`aarch64::A64PageTable`][7]
@@ -47,7 +47,7 @@ Currently supported architectures and page table structures:
 [14]: https://docs.rs/page_table_multiarch/latest/page_table_multiarch/x86_32/type.X86PageTable.html
 [15]: https://docs.rs/page_table_multiarch/latest/page_table_multiarch/aarch64/type.A64D128PageTable.html
 
-The `x86-pae` feature is a compile-time selection: without it, 32-bit x86 uses
+The `pae` feature is a compile-time selection: without it, 32-bit x86 uses
 two-level paging with 32-bit entries; with it, the selected page table uses
 three-level PAE paging with 64-bit entries. PAE uses the shared address crate's
 64-bit physical-address representation on 32-bit targets.

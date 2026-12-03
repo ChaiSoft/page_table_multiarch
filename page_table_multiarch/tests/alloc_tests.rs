@@ -253,9 +253,9 @@ fn test_x86_32_pte_layout_and_pae_geometry() {
     initialize_physical_address_bits(52).unwrap();
     assert_eq!(core::mem::size_of::<X86NonPAEPTE>(), 4);
     assert_eq!(core::mem::size_of::<X86PAEPTE>(), 8);
-    #[cfg(feature = "x86-pae")]
+    #[cfg(feature = "pae")]
     assert_eq!(core::mem::size_of::<X86PTE>(), 8);
-    #[cfg(not(feature = "x86-pae"))]
+    #[cfg(not(feature = "pae"))]
     assert_eq!(core::mem::size_of::<X86PTE>(), 4);
 
     assert_eq!(X86NonPAEPagingMetaData::LEVELS, 2);
@@ -271,9 +271,9 @@ fn test_x86_32_pte_layout_and_pae_geometry() {
         PhysicalAddress::try_from(1_u64 << 32).unwrap()
     ));
 
-    #[cfg(feature = "x86-pae")]
+    #[cfg(feature = "pae")]
     assert_eq!(X86PagingMetaData::LEVELS, 3);
-    #[cfg(not(feature = "x86-pae"))]
+    #[cfg(not(feature = "pae"))]
     assert_eq!(X86PagingMetaData::LEVELS, 2);
 
     let flags = MappingFlags::READ | MappingFlags::WRITE;
