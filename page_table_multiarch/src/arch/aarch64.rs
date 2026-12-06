@@ -41,13 +41,16 @@ impl PagingTlb for A64PagingMetaData {
     }
 }
 
-/// Metadata for VMSAv9-128 with a 4 KiB granule, 48-bit VA, and 56-bit PA.
-pub struct A64D128PagingMetaData;
+/// Metadata for VMSAv9-128 with a 4 KiB granule.
+pub struct A64D128PagingMetaData<const VA_BITS: usize = 48>;
 
-impl PagingMetaData for A64D128PagingMetaData {
+impl<const VA_BITS: usize> PagingMetaData for A64D128PagingMetaData<VA_BITS> {
     const LEVELS: usize = 5;
-    const PA_MAX_BITS: usize = 56;
-    const VA_MAX_BITS: usize = 48;
+    const PA_MAX_BITS: usize = cfg_select! {
+        feature = "pae" => 90,
+        _ => 63,
+    };
+    const VA_MAX_BITS: usize = VA_BITS;
 
     fn level_shift(level: usize) -> usize {
         match level {
@@ -62,9 +65,24 @@ impl PagingMetaData for A64D128PagingMetaData {
 
     fn table_entries(level: usize) -> usize {
         match level {
-            0 => 16,
+            0 => match VA_BITS {
+                48 => 16,
+                52 => 256,
+                55 => 2048,
+                56 => 4096,
+                _ => 0,
+            },
             1..=4 => 256,
             _ => 0,
+        }
+    }
+
+    fn table_alignment(level: usize) -> usize {
+        if level == 0 {
+            (Self::table_entries(0) * core::mem::size_of::<A64D128PTE>())
+                .max(PageSize::BASE.value())
+        } else {
+            PageSize::BASE.value()
         }
     }
 
@@ -78,7 +96,7 @@ impl PagingMetaData for A64D128PagingMetaData {
     }
 }
 
-impl PagingTlb for A64D128PagingMetaData {
+impl<const VA_BITS: usize> PagingTlb for A64D128PagingMetaData<VA_BITS> {
     type VirtAddr = VirtualAddress;
 
     fn flush_tlb(vaddr: Option<Self::VirtAddr>) {
@@ -103,13 +121,15 @@ pub type A64PageTableViewMut<'a, H> = PageTableViewMut<'a, A64PagingMetaData, A6
 pub type A64PageTableCursor<'b, 'a, H> = PageTableCursor<'b, 'a, A64PagingMetaData, A64PTE, H>;
 
 /// AArch64 VMSAv9-128 translation table using a 4 KiB granule.
-pub type A64D128PageTable<'a, H> =
-    PageTable<'a, A64D128PagingMetaData, A64D128PTE, H>;
+pub type A64D128PageTable<'a, H, const VA_BITS: usize = 48> =
+    PageTable<'a, A64D128PagingMetaData<VA_BITS>, A64D128PTE, H>;
 /// AArch64 VMSAv9-128 non-owning view using a 4 KiB granule.
-pub type A64D128PageTableView<'a, H> = PageTableView<'a, A64D128PagingMetaData, A64D128PTE, H>;
+pub type A64D128PageTableView<'a, H, const VA_BITS: usize = 48> =
+    PageTableView<'a, A64D128PagingMetaData<VA_BITS>, A64D128PTE, H>;
 /// AArch64 VMSAv9-128 mutable non-owning view using a 4 KiB granule.
-pub type A64D128PageTableViewMut<'a, H> = PageTableViewMut<'a, A64D128PagingMetaData, A64D128PTE, H>;
+pub type A64D128PageTableViewMut<'a, H, const VA_BITS: usize = 48> =
+    PageTableViewMut<'a, A64D128PagingMetaData<VA_BITS>, A64D128PTE, H>;
 
 /// Cursor for [`A64D128PageTable`].
-pub type A64D128PageTableCursor<'b, 'a, H> =
-    PageTableCursor<'b, 'a, A64D128PagingMetaData, A64D128PTE, H>;
+pub type A64D128PageTableCursor<'b, 'a, H, const VA_BITS: usize = 48> =
+    PageTableCursor<'b, 'a, A64D128PagingMetaData<VA_BITS>, A64D128PTE, H>;

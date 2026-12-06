@@ -10,8 +10,10 @@ use chaludos_address::{
 };
 use page_table_entry::{GenericPTE, MappingFlags};
 use page_table_multiarch::{
-    PageSize, PageTable, PagingHandler, PagingMetaData, PagingResult, PagingTlb,
+    PageTable, PagingHandler, PagingMetaData, PagingResult,
 };
+#[cfg(target_arch = "x86_64")]
+use page_table_multiarch::PagingTlb;
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 /// Creates a layout for allocating `num` pages with alignment of `2^align_pow2`
@@ -33,8 +35,10 @@ thread_local! {
 
 struct TrackPagingHandler<M: PagingMetaData>(PhantomData<M>);
 
+#[cfg(target_arch = "x86_64")]
 struct TwoLevelTableGeometry;
 
+#[cfg(target_arch = "x86_64")]
 impl PagingMetaData for TwoLevelTableGeometry {
     const LEVELS: usize = 2;
     const PA_MAX_BITS: usize = 52;
@@ -69,6 +73,7 @@ impl PagingMetaData for TwoLevelTableGeometry {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 impl PagingTlb for TwoLevelTableGeometry {
     type VirtAddr = VirtualAddress;
 
@@ -338,6 +343,7 @@ fn test_owner_and_borrowed_views() -> PagingResult<()> {
 }
 
 #[test]
+#[cfg(target_arch = "x86_64")]
 fn test_geometry_driven_two_level_walk() -> PagingResult<()> {
     initialize_physical_address_bits(52).unwrap();
     ALLOCATED.with_borrow_mut(|it| it.clear());
@@ -503,12 +509,13 @@ fn test_aarch64_d128_page_sizes_and_permissions() -> PagingResult<()> {
     initialize_physical_address_bits(56).unwrap();
     ALLOCATED.with_borrow_mut(|it| it.clear());
     let allocator = TrackPagingHandler(PhantomData);
-    let mut table =
-        A64D128PageTable::<TrackPagingHandler<A64D128PagingMetaData>>::try_new(&allocator)?;
+    type Meta = A64D128PagingMetaData<52>;
+    let mut table = A64D128PageTable::<TrackPagingHandler<Meta>, 52>::try_new(&allocator)?;
     assert_eq!(core::mem::size_of::<A64D128PTE>(), 16);
-    assert_eq!(A64D128PagingMetaData::LEVELS, 5);
-    assert_eq!(A64D128PagingMetaData::table_entries(0), 16);
-    assert_eq!(A64D128PagingMetaData::table_entries(1), 256);
+    assert_eq!(Meta::LEVELS, 5);
+    assert_eq!(Meta::VA_MAX_BITS, 52);
+    assert_eq!(Meta::table_entries(0), 256);
+    assert_eq!(Meta::table_entries(1), 256);
 
     let flags = MappingFlags::READ | MappingFlags::WRITE | MappingFlags::USER;
     let page_256m = (
@@ -531,6 +538,16 @@ fn test_aarch64_d128_page_sizes_and_permissions() -> PagingResult<()> {
         table.cursor().map(vaddr, paddr, size, flags)?;
         assert_eq!(table.query(vaddr), Ok((paddr, flags, size)));
     }
+
+    let high_vaddr = VirtualAddress::new(0xFFFA_0000_0040_0000);
+    let high_paddr = PhysicalAddress::try_from(0x5000_u32).unwrap();
+    table
+        .cursor()
+        .map(high_vaddr, high_paddr, PageSize::Size4K, flags)?;
+    assert_eq!(
+        table.query(high_vaddr),
+        Ok((high_paddr, flags, PageSize::Size4K))
+    );
 
     let protected = MappingFlags::READ | MappingFlags::USER;
     assert_eq!(

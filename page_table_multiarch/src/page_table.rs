@@ -1026,3 +1026,36 @@ impl<M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> Drop
         self.flush();
     }
 }
+
+#[cfg(all(test, target_arch = "aarch64"))]
+mod aarch64_d128_tests {
+    use super::level_index;
+    use crate::{PagingMetaData, aarch64::A64D128PagingMetaData};
+
+    #[test]
+    fn d128_root_geometry_matches_the_selected_virtual_address_width() {
+        assert_eq!(A64D128PagingMetaData::<48>::table_entries(0), 16);
+        assert_eq!(A64D128PagingMetaData::<52>::table_entries(0), 256);
+        assert_eq!(A64D128PagingMetaData::<55>::table_entries(0), 2048);
+        assert_eq!(A64D128PagingMetaData::<56>::table_entries(0), 4096);
+        assert_eq!(
+            A64D128PagingMetaData::<55>::table_alignment(0),
+            32 * 1024
+        );
+        assert_eq!(
+            A64D128PagingMetaData::<56>::table_alignment(0),
+            64 * 1024
+        );
+
+        let address = 0xFFFA_0000_0040_0000usize;
+        let low_48_bit_alias = address & ((1usize << 48) - 1);
+        type Meta = A64D128PagingMetaData<52>;
+
+        assert!(Meta::vaddr_is_valid(address));
+        assert_eq!(level_index::<Meta>(address, 0), 0xA0);
+        assert_ne!(
+            level_index::<Meta>(address, 0),
+            level_index::<Meta>(low_48_bit_alias, 0)
+        );
+    }
+}
