@@ -155,6 +155,46 @@ fn page_size_level<M: PagingMetaData>(page_size: PageSize) -> PagingResult<usize
         .ok_or(PagingError::UnsupportedPageSize)
 }
 
+fn map_region_pages<M: PagingMetaData>(
+    vaddr: M::VirtAddr,
+    get_paddr: impl Fn(M::VirtAddr) -> PhysicalAddress,
+    size: usize,
+    allow_huge: bool,
+    mut map: impl FnMut(M::VirtAddr, PhysicalAddress, PageSize) -> PagingResult,
+) -> PagingResult {
+    let mut address: usize = vaddr.into();
+    let mut remaining = size;
+    if !PageSize::BASE.is_aligned(address) || !PageSize::BASE.is_aligned(size) {
+        return Err(PagingError::NotAligned);
+    }
+    while remaining != 0 {
+        let current = M::VirtAddr::from(address);
+        let paddr = get_paddr(current);
+        let page_size = [
+            PageSize::Size1G,
+            PageSize::Size256M,
+            PageSize::Size4M,
+            PageSize::Size2M,
+            PageSize::Size1M,
+            PageSize::Size4K,
+        ]
+        .into_iter()
+        .find(|page| {
+            (0..M::LEVELS).any(|level| M::page_size(level) == Some(*page))
+                && (!page.is_huge() || allow_huge)
+                && page.is_aligned(address)
+                && PhysicalAddressSize::try_from(page.value())
+                    .is_ok_and(|alignment| paddr.is_aligned_to(alignment))
+                && remaining >= page.value()
+        })
+        .ok_or(PagingError::UnsupportedPageSize)?;
+        map(current, paddr, page_size)?;
+        address = address.wrapping_add(page_size.value());
+        remaining -= page_size.value();
+    }
+    Ok(())
+}
+
 impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableOwner<'a, M, PTE, A> {
     /// Allocates a new root page table using `allocator`.
     pub fn try_new(allocator: &'a A) -> PagingResult<Self> {
@@ -642,44 +682,20 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
         flags: MappingFlags,
         allow_huge: bool,
     ) -> PagingResult {
-        let mut address: usize = vaddr.into();
-        let mut remaining = size;
-        if !PageSize::Size4K.is_aligned(address) || !PageSize::Size4K.is_aligned(size) {
-            return Err(PagingError::NotAligned);
-        }
-        while remaining != 0 {
-            let current = M::VirtAddr::from(address);
-            let paddr = get_paddr(current);
-            let page_size = [
-                PageSize::Size1G,
-                PageSize::Size256M,
-                PageSize::Size4M,
-                PageSize::Size2M,
-                PageSize::Size1M,
-                PageSize::Size4K,
-            ]
-            .into_iter()
-            .find(|page| {
-                (0..M::LEVELS).any(|level| M::page_size(level) == Some(*page))
-                    && (!page.is_huge() || allow_huge)
-                    && page.is_aligned(address)
-                    && PhysicalAddressSize::try_from(page.value())
-                        .is_ok_and(|alignment| paddr.is_aligned_to(alignment))
-                    && remaining >= page.value()
-            })
-            .ok_or(PagingError::UnsupportedPageSize)?;
-            self.map(current, paddr, page_size, flags)?;
-            address = address.wrapping_add(page_size.value());
-            remaining -= page_size.value();
-        }
-        Ok(())
+        map_region_pages::<M>(
+            vaddr,
+            get_paddr,
+            size,
+            allow_huge,
+            |current, paddr, page_size| self.map(current, paddr, page_size, flags),
+        )
     }
 
     /// Removes a contiguous mapped region.
     pub fn unmap_region(&mut self, vaddr: M::VirtAddr, size: usize) -> PagingResult {
         let mut address: usize = vaddr.into();
         let mut remaining = size;
-        if !PageSize::Size4K.is_aligned(address) || !PageSize::Size4K.is_aligned(size) {
+        if !PageSize::BASE.is_aligned(address) || !PageSize::BASE.is_aligned(size) {
             return Err(PagingError::NotAligned);
         }
         while remaining != 0 {
@@ -703,7 +719,7 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
     ) -> PagingResult {
         let mut address: usize = vaddr.into();
         let mut remaining = size;
-        if !PageSize::Size4K.is_aligned(address) || !PageSize::Size4K.is_aligned(size) {
+        if !PageSize::BASE.is_aligned(address) || !PageSize::BASE.is_aligned(size) {
             return Err(PagingError::NotAligned);
         }
         while remaining != 0 {
@@ -719,7 +735,7 @@ impl<'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator> PageTableViewMu
                     }
                     page_size
                 }
-                Err(PagingError::NotMapped) => PageSize::Size4K,
+                Err(PagingError::NotMapped) => PageSize::BASE,
                 Err(error) => return Err(error),
             };
             if !page_size.is_aligned(address) || page_size.value() > remaining {
@@ -889,44 +905,20 @@ impl<'b, 'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>
         flags: MappingFlags,
         allow_huge: bool,
     ) -> PagingResult {
-        let mut address: usize = vaddr.into();
-        let mut remaining = size;
-        if !PageSize::Size4K.is_aligned(address) || !PageSize::Size4K.is_aligned(size) {
-            return Err(PagingError::NotAligned);
-        }
-        while remaining != 0 {
-            let current = M::VirtAddr::from(address);
-            let paddr = get_paddr(current);
-            let page_size = [
-                PageSize::Size1G,
-                PageSize::Size256M,
-                PageSize::Size4M,
-                PageSize::Size2M,
-                PageSize::Size1M,
-                PageSize::Size4K,
-            ]
-            .into_iter()
-            .find(|page| {
-                (0..M::LEVELS).any(|level| M::page_size(level) == Some(*page))
-                    && (!page.is_huge() || allow_huge)
-                    && page.is_aligned(address)
-                    && PhysicalAddressSize::try_from(page.value())
-                        .is_ok_and(|alignment| paddr.is_aligned_to(alignment))
-                    && remaining >= page.value()
-            })
-            .ok_or(PagingError::UnsupportedPageSize)?;
-            self.map(current, paddr, page_size, flags)?;
-            address = address.wrapping_add(page_size.value());
-            remaining -= page_size.value();
-        }
-        Ok(())
+        map_region_pages::<M>(
+            vaddr,
+            get_paddr,
+            size,
+            allow_huge,
+            |current, paddr, page_size| self.map(current, paddr, page_size, flags),
+        )
     }
 
     /// Removes a region and schedules local TLB invalidations.
     pub fn unmap_region(&mut self, vaddr: M::VirtAddr, size: usize) -> PagingResult {
         let mut address: usize = vaddr.into();
         let mut remaining = size;
-        if !PageSize::Size4K.is_aligned(address) || !PageSize::Size4K.is_aligned(size) {
+        if !PageSize::BASE.is_aligned(address) || !PageSize::BASE.is_aligned(size) {
             return Err(PagingError::NotAligned);
         }
         while remaining != 0 {
@@ -953,7 +945,7 @@ impl<'b, 'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>
     ) -> PagingResult {
         let mut address: usize = vaddr.into();
         let mut remaining = size;
-        if !PageSize::Size4K.is_aligned(address) || !PageSize::Size4K.is_aligned(size) {
+        if !PageSize::BASE.is_aligned(address) || !PageSize::BASE.is_aligned(size) {
             return Err(PagingError::NotAligned);
         }
         while remaining != 0 {
@@ -965,7 +957,7 @@ impl<'b, 'a, M: PagingMetaData, PTE: GenericPTE, A: PagingAllocator>
                 Ok((entry, page_size)) => {
                     (page_size, unsafe { PTE::load(entry) }.is_present())
                 }
-                Err(PagingError::NotMapped) => (PageSize::Size4K, false),
+                Err(PagingError::NotMapped) => (PageSize::BASE, false),
                 Err(error) => return Err(error),
             };
             if !page_size.is_aligned(address) || page_size.value() > remaining {
