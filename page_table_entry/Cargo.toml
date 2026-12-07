@@ -26,7 +26,7 @@ aarch64-cpu = "11.0"
 portable-atomic = { version = "1", default-features = false, features = ["require-cas"] }
 
 [target.'cfg(any(target_arch = "x86_64", docsrs))'.dependencies]
-x86_64 = { version = "0.15", default-features = false }
+x86_64 = { version = "0.15.x", default-features = false }
 
 [package.metadata.docs.rs]
 rustc-args = ["--cfg", "docsrs"]
